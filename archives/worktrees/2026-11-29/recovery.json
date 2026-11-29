@@ -1,0 +1,767 @@
+{
+  "format": 1,
+  "canonicalRepository": "https://github.com/osmanatayozturk/iz-android",
+  "main": "710c2212ec0272dd5b223b0bf8bf78409f50fa22",
+  "patches": {
+    "gpx-runtime.patch": "3e7affcca0d51ac5994b74637f960bdd727c7e281e5d87621aec6a86a012c1cf",
+    "release-docs.patch": "c3b824dcba587de8d43ba6191d46aaf020be96e17a3ba44386abadd97e1a5067",
+    "synthetic-menu-test.patch": "87b11642c427608d3f8954a6648cb95d77b9bd9c72c44b21250b5647cfead4f7"
+  },
+  "reconstructedMissingBlobs": [
+    "2462e94529fc35705042aa6fa466871308b7a914",
+    "3b8a1c9005b7ac1021702773801e46aec12999bd",
+    "dcf9078182c58386d568d6be845856698b77767f",
+    "f1da98ac7cb1d95835802448390845429d4ed23c",
+    "f36f788c1f41845f3ee800d8a9363dfe89390456",
+    "ffa2f94d3e4b4f4d0a1bce152c69a8b028d6b5d7"
+  ],
+  "worktrees": [
+    {
+      "name": "iz-010-gpx-core-check",
+      "oldHead": "8b2d391b9bd3bfed5c8d4c1eb3497a26716fe029",
+      "mainMergeBase": "a8086a06d1c32e731cf8018b2a414ed5870d26b4",
+      "oldTree": "5541f387b3dad2638b625cfa64453808f44fc9c3",
+      "changes": [
+        {
+          "path": "app/src/androidTest/java/org/iz/navigation/weather/RideWeatherManagerTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "d3755eadfa7fb40b9d90a674369b4711bbe4ac58"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "a7e1000ab9125e43ff4905f5f9f57e5126e6ece0"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/gpx/TrackFollowSessionStore.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "58c450638ce978c19792a5fda524c25b0fc28208"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/AndroidNavigationRuntime.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "f115325bfba228574db61b0f3ed8e13b32a7a4b3"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "ffa4475c5c4a6f6751cd99d40af68b5150f4a9a6"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/JourneyNavigationCoordinator.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "dae38a699ff3170aaf1a63e3dc6fc5298c96c64f"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "a2dfff2413c597efbe81f25eacc7028b8e892189"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/NavigationModels.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "1ddeba06f995d731c96c302f60d65d679838f812"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "3dc02f26d08320c1bc3292b5a840ded6e15a5688"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/NavigationNotifications.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "c319082fe176642d5d10bfe404a16091af307ba5"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "3441ca7b7ebbc923ab5646dabcc59b87bc40894e"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/NavigationRouteCache.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "ab86a7f49f50bfc2642dde4bcfbef7bd9986dc8e"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "f4b797045ca887a34156c4bc643e5947b9ce8f7c"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/RouteStartPreparation.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "feebcf3ccb12f0877296fafe67a9df2a813c228c"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "a3c0df2496bb9c0d77e93ccc614c15373895d067"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/NavigationScreen.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "0e0533120346041731c8514f9348fd4830dfdc10"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "8416c34b07427fb8ed00de8b1163d347499e2423"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/PhoneDirectionsContent.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "079a70196f2d63a8b301160920713b3261a17556"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "8d99e941d0fd01a1a7a9522a16261f82a90c9b89"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/PhoneDirectionsCoordinator.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "dcf8381986e3aa4438ba27ccf53862b6e63354ae"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "a05b2471e713960903966275c7f55536ba7500f1"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/WeatherPlannerContent.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "850c9c52d365824c7f9bfb3c04163daf25652392"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "93644f7a89f0feed478eed52e8d59fc2d79cb622"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/WeatherPlannerScreen.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "1b958cba48f50ac4c32b52ed7c99b6266d7ba4bf"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "c2bbca3b2691723570986b84727cf666eac4d58d"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/WeatherPlannerViewModel.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "36972bf9c76481b1c35c44f493f0a9e3d6087e52"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "22e9411a3bc6b166afe55b8aa9f4c525d852e532"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/wear/WearNavigationFactory.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "d263662ece0794fecf8bca827136d21e9c34e1be"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "71884367a175fdb20fa22f555b4626eeba8629c5"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/ConfiguredRoutePlanner.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "a791fc912f28b50af21c0125c8768b167be579e4"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "4c103fbb530fc69e540858342bf391022db4cd78"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/MatrixRouting.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "a3ef64008ca5580d2c22de32e311132003dd2e69"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "e10915023ea47584a1d90dd9d022d765fff4abd6"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/RideWeatherManager.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "df6aeb7031171e7b0dfc7ac39fd76da9bb3547a2"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "ebf7939d2b9e49d861941e5b9496c5ce74519750"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/RouteSelection.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "14ff5e0d022b42841c6bcfafac52ef354a3aa62a"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/TomTomRoutePlanner.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "e6e859b6790418007b2290b0d5fa18c652258354"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "fc98c6a3b0fe9a9c907a0a76217ced6ee0e7cea3"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/ValhallaRoutePlanner.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "14aa287aeeceece8efbf71059045c2a247aa1d64"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "671bdeb4904db8753a215f971048a143f27e0f6d"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/WeatherModels.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "ce5b2bbe2cbd51ff213fb010739be3e76f742e3b"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "66a8675fd3762289ea96f1eb02acfe7dfdbfecf0"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/WeatherPlanStore.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "8946e382b629d773c87b7e4a9927a48074ddb3be"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "48ef668ea5440f2ae191de5df9b818c6625e75fb"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/weather/WeatherSettingsStore.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "f962ee0adcff60ef6e26d4bc299db75245746755"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "12fdd5b0a01637eca688d08e737f1f58fa80d199"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/gpx/TrackFollowSessionStoreTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "7c208df5a15368acda988b102340151cd7e6a62f"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/navigation/TrackFollowSessionTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "56f56fef3bb22b0cec7629cb8cd794f05e5963bf"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/PhoneDirectionsCoordinatorTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "211126496df81c721bb3c56877928df5686edd75"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "b6c5ea5ae74a93d88985a92d25e32e41d5c88c63"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/PhoneRoutePreferenceTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "cddc565e67e6e9e70fb611435e2da9951377c5cb"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/PlannerPreferenceRegressionTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "b2fee02d4ec0eb1f9e0d86a7b5787816a7fb050b"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/StopOrderCoordinatorTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "9c8f78a70ee928e7d1b21abaecac998e6aacd050"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "5146fd7f0c515ea17cad7873687fe8dd8f7cc22f"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/WeatherPlannerCoordinatorTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "29b0b2f6d620f387b012d243e7d4efd1b0bc1fd9"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "d1ff22684aca2ec4da5ad7831513eb4eed15e17b"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/wear/WearNavigationFactoryTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "a05c47f453dc2f88c4bdfa8868aca04a079f2914"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "712627bf65d4ffd0e0ac7e2e962ffb0e8ad62f81"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/ConfiguredRoutePlannerTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "b3a48d4b118e09a405be756a3ed727dcccb99893"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "54215ab2dd4132ceb01319a4f140ef9ce60827b4"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/HighwayPreferenceRegressionTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "609a91baa4c1d2c9004f96b1019111ce68d9b60b"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/MatrixRoutingTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "4ff4d7c85ebda35e923786d8cd6834b7a0350a99"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "064ec2e6f1ec3a141ed3f555d05fb8fc8eab26a8"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/RouteAlternativesTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "9d24a56cc19fd3a9605f53a8f5088cb341943a99"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/RoutingPersistenceRegressionTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "2fdf17672b7e84925da2efbc488ddface0d3d26b"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/ValhallaRoutePlannerTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "b37b7898f5394306fc695a038a942e787916aecd"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "85ebf1ee64890effb5bbcfc7fbfac9773c3905ff"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/weather/WeatherStorageTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "82ca60dbca46009bdcce5ea99c9e7dc98534d3ca"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "e4b9e55373627b5762c34f1a0a206abe9257aaa9"
+          }
+        }
+      ],
+      "workingPatch": "gpx-runtime.patch",
+      "workingChanges": [
+        {
+          "path": "app/src/main/java/org/iz/navigation/gpx/TrackFollowEngine.kt",
+          "status": "M",
+          "mode": "100644",
+          "oid": "86395e8c91175c54cd6a79505f666bf0c82a3654"
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/AndroidNavigationRuntime.kt",
+          "status": "M",
+          "mode": "100644",
+          "oid": "f36f788c1f41845f3ee800d8a9363dfe89390456"
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/JourneyNavigationCoordinator.kt",
+          "status": "M",
+          "mode": "100644",
+          "oid": "116dcc1ce67693f5c6dfe53b2b40b6c8990b7079"
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/gpx/TrackFollowEngineTest.kt",
+          "status": "M",
+          "mode": "100644",
+          "oid": "d003a8a4698235e1116a13af11a19ba59bec8e58"
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/navigation/TrackReplacementConsent.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "f4c475dbfda7bccf4479451592fc501cfd395c3d"
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/ui/GpxStartPermissionGate.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "9e26e6b0b68ae97c78ab841d7ab11dc8b709f133"
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/navigation/GpxReplacementQueueTest.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "ef16840dba15b735d5d89481b154fa12c38eabaf"
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/navigation/NavigationPreferenceGateTest.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "3b18fa992432bb64fe75c34f73449696519b7487"
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/navigation/TrackReplacementConsentTest.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "96d638bd6e360049db074049376e65a4bca16e8f"
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/ui/GpxStartPermissionGateTest.kt",
+          "status": "?",
+          "mode": "100644",
+          "oid": "523f8a62a66ea4febd094d888faf5163635e2695"
+        }
+      ],
+      "workingSourcesTree": "5047f8103ba5a085ee391da729aed3955981116e"
+    },
+    {
+      "name": "iz-010-phone-personal",
+      "oldHead": "477952f599911ff85ce69e36fbc2e4934f923149",
+      "mainMergeBase": "477952f599911ff85ce69e36fbc2e4934f923149",
+      "oldTree": "28b4971b1113824f4df78d9409f819e36e03891e",
+      "changes": []
+    },
+    {
+      "name": "iz-0101-code20-services-20260915",
+      "oldHead": "0e008da90314045a48ff5d2f32ae606fa074fd54",
+      "mainMergeBase": "6f60a199e86cd1fcd8d27f8417b1334f21d536cc",
+      "oldTree": "29717bc8e376925ab388086f15d58b1f738718f6",
+      "changes": [
+        {
+          "path": "supabase/functions/group-api/index.ts",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "079e4ed07c0b172fda359336b60071cba3533cb7"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "43ac51a61da7ad06df09e661810ac7748764800f"
+          }
+        },
+        {
+          "path": "supabase/tests/handler.test.mjs",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "289d4560d5db0818fe91fb4e8785420e14e7a205"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "6ff9643448aff579520a023fc8e136df7c5f45ec"
+          }
+        }
+      ]
+    },
+    {
+      "name": "iz-0101-services-sec002-20260914",
+      "oldHead": "2357b560c7be672bc8a1cc5cbaed8c78e5e370d3",
+      "mainMergeBase": "2357b560c7be672bc8a1cc5cbaed8c78e5e370d3",
+      "oldTree": "34ea82a413c2972005d7dbfde78ab550cf60930c",
+      "changes": []
+    },
+    {
+      "name": "iz-roadmap-five-delivery-20261102",
+      "oldHead": "643307cc2ab9932897c4e1f8909f7a2563e0d55b",
+      "mainMergeBase": "643307cc2ab9932897c4e1f8909f7a2563e0d55b",
+      "oldTree": "76e25bd5ce6e035f219015d155e6f4fd11d45943",
+      "changes": []
+    },
+    {
+      "name": "iz-search-0101-group-body-20260914",
+      "oldHead": "eef4abb23a29d979799168bf9118d2b8057a270a",
+      "mainMergeBase": "08b573e72b5187964d8851c2b8398953f54c498f",
+      "oldTree": "d92fdd474cd7ed352907548fac02e8bc105ff968",
+      "changes": [
+        {
+          "path": "supabase/functions/group-api/index.ts",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "5877cc8c70d1858b47145cca0be1ed060fbf38f2"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "079e4ed07c0b172fda359336b60071cba3533cb7"
+          }
+        },
+        {
+          "path": "supabase/tests/handler.test.mjs",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "302b12ffbfc5579fdad08d2955fdf94803e25642"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "7162967552b8c94f19767b76a0ef469957a39ff8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "iz-search-0101-services-20260914",
+      "oldHead": "a2d0bc9efe6b5ac0ea5d77243b410cb44b094b89",
+      "mainMergeBase": "08b573e72b5187964d8851c2b8398953f54c498f",
+      "oldTree": "66b65d6684366229a1e5d80040b4fc363dd151fb",
+      "changes": [
+        {
+          "path": "app/src/main/java/org/iz/navigation/integration/NominatimSearch.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "ba5cfd44e6dbc201bfcfa7e8f9df2a85d7fbfbee"
+          }
+        },
+        {
+          "path": "app/src/main/java/org/iz/navigation/integration/OsmPlaces.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "81464bc4d2a70aedc589c4b493f1f19738e4500c"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "d12219112d997012fa00cdfb7248dfd1a088edae"
+          }
+        },
+        {
+          "path": "app/src/test/java/org/iz/navigation/integration/NominatimSearchTest.kt",
+          "status": "A",
+          "before": {
+            "mode": "000000",
+            "oid": "0000000000000000000000000000000000000000"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "e1ded5751d1fe16896d533e3838b751fcd92e96d"
+          }
+        }
+      ]
+    },
+    {
+      "name": "iz-ux-0112-docs-status-20261030",
+      "oldHead": "39dcee7aafdee9d2c3a0eaec221bdb32361f08c4",
+      "mainMergeBase": "901a9dea5ff06d52c92f27ec16602d057f1da22b",
+      "oldTree": "20103ac8f55b2ae8a0b4393eda04956f8f1b5ec0",
+      "changes": [
+        {
+          "path": "CHANGELOG.md",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "5528f62e2ef4ac7e9a38d5ca580b3d0362cfba5a"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "ffa2f94d3e4b4f4d0a1bce152c69a8b028d6b5d7"
+          }
+        },
+        {
+          "path": "README.md",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "ced0b19960ad6f47d90da3c6e72f949b4d1bdc80"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "3b8a1c9005b7ac1021702773801e46aec12999bd"
+          }
+        },
+        {
+          "path": "docs/SURUM_PLANI.md",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "e2f829f60117a5d25e3ecafadd439bdf9f31fe84"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "f1da98ac7cb1d95835802448390845429d4ed23c"
+          }
+        },
+        {
+          "path": "docs/UC_AYLIK_YOL_HARITASI.md",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "18098511392156eb06a7db3f97e09c454b62f01d"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "dcf9078182c58386d568d6be845856698b77767f"
+          }
+        }
+      ],
+      "patch": "release-docs.patch"
+    },
+    {
+      "name": "iz-ux-0112-n1diag-20261030",
+      "oldHead": "d382628c5307637b7ae7b2d5a73773b2eca41bbf",
+      "mainMergeBase": "901a9dea5ff06d52c92f27ec16602d057f1da22b",
+      "oldTree": "5e9a8305d0753e1496da7730dd4b7e2b22f7f367",
+      "changes": [
+        {
+          "path": "app/src/androidTest/java/org/iz/navigation/ui/history/UiHistoryDiaryRegressionTest.kt",
+          "status": "M",
+          "before": {
+            "mode": "100644",
+            "oid": "a27dacf02562c481f2ca61b690d33af018a5afc8"
+          },
+          "after": {
+            "mode": "100644",
+            "oid": "2462e94529fc35705042aa6fa466871308b7a914"
+          }
+        }
+      ],
+      "patch": "synthetic-menu-test.patch"
+    }
+  ]
+}

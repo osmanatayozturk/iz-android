@@ -1,0 +1,94 @@
+diff --git a/app/src/androidTest/java/org/iz/navigation/ui/history/UiHistoryDiaryRegressionTest.kt b/app/src/androidTest/java/org/iz/navigation/ui/history/UiHistoryDiaryRegressionTest.kt
+index a27dacf02562c481f2ca61b690d33af018a5afc8..2462e94529fc35705042aa6fa466871308b7a914 100644
+--- a/app/src/androidTest/java/org/iz/navigation/ui/history/UiHistoryDiaryRegressionTest.kt
++++ b/app/src/androidTest/java/org/iz/navigation/ui/history/UiHistoryDiaryRegressionTest.kt
+@@ -1,6 +1,15 @@
+ package org.iz.navigation.ui.history
+ 
++import android.app.KeyguardManager
+ import android.content.Intent
++import android.os.Bundle
++import android.os.PowerManager
++import android.os.SystemClock
++import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
++import androidx.test.runner.lifecycle.Stage
++import org.iz.navigation.health.HealthPrivacyActivity
++import org.json.JSONArray
++import org.json.JSONObject
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.ui.test.*
+ import androidx.compose.ui.test.junit4.createEmptyComposeRule
+@@ -50,6 +59,7 @@ class UiHistoryDiaryRegressionTest {
+         host.setContent { IzTheme { DiaryApp(incoming.value, { incoming.value = null }) } }
+         compose.waitUntil(10_000) { compose.onAllNodesWithText("Bitir").fetchSemanticsNodes().size == 1 }
+         compose.onNodeWithTag("home-menu").performClick()
++        observeMenuAfterClick()
+         compose.onNodeWithTag("menu-settings").performScrollTo().performClick()
+         compose.onAllNodesWithText("Bitir").assertCountEquals(0)
+         compose.onNodeWithTag("return-home-map").performClick()
+@@ -82,4 +92,65 @@ class UiHistoryDiaryRegressionTest {
+         assertEquals(journey.title, persisted?.title); assertNull(persisted?.endedAt)
+         assertFalse(TrackingService.isRunning)
+     }
++    private fun observeMenuAfterClick() {
++        val started = SystemClock.elapsedRealtime()
++        val report = JSONObject().put("conditionTimeoutMs", 750)
++        var phase = "FIRST_COMPOSE_SYNCHRONIZED_QUERY"
++        try {
++            report.put(phase, menuObservation(started))
++            phase = "CONDITION_OBSERVATION"
++            var observed = false
++            var timedOut = false
++            try {
++                compose.waitUntil(timeoutMillis = 750) {
++                    val merged = compose.onAllNodesWithTag("menu-settings").fetchSemanticsNodes()
++                    val unmerged = compose.onAllNodesWithTag("menu-settings", useUnmergedTree = true).fetchSemanticsNodes()
++                    observed = merged.isNotEmpty() || unmerged.isNotEmpty()
++                    observed
++                }
++            } catch (_: ComposeTimeoutException) {
++                timedOut = true
++            }
++            report.put("settingsObserved", observed).put("conditionTimedOut", timedOut)
++            phase = "AFTER_CONDITION_SYNCHRONIZED_QUERY"
++            report.put(phase, menuObservation(started))
++        } catch (failure: Throwable) {
++            report.put("errorType", failure.javaClass.simpleName)
++            throw failure
++        } finally {
++            report.put("lastPhase", phase).put("elapsedMs", SystemClock.elapsedRealtime() - started)
++            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
++                putString("n1MenuObservation", report.toString())
++            })
++        }
++    }
++
++    private fun menuObservation(started: Long): JSONObject {
++        val result = JSONObject().put("queryStartElapsedMs", SystemClock.elapsedRealtime() - started)
++        val matchers = listOf("dialog" to isDialog(), "journeys" to hasTestTag("menu-journeys"),
++            "settings" to hasTestTag("menu-settings"))
++        for (unmerged in listOf(false, true)) for ((name, matcher) in matchers) {
++            val nodes = compose.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes()
++            val bounds = JSONArray()
++            nodes.take(2).forEach { node ->
++                val rect = node.boundsInRoot
++                val coordinates = listOf(rect.left, rect.top, rect.right, rect.bottom)
++                check(coordinates.all { it.isFinite() })
++                bounds.put(JSONArray(coordinates))
++            }
++            result.put("${if (unmerged) "unmerged" else "merged"}.$name", JSONObject()
++                .put("count", nodes.size).put("present", nodes.isNotEmpty())
++                .put("boundsInRoot", bounds).put("boundsTruncated", nodes.size > 2))
++        }
++        InstrumentationRegistry.getInstrumentation().runOnMainSync {
++            val resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
++                .filter { it.javaClass == HealthPrivacyActivity::class.java && it.packageName == context.packageName }
++            result.put("resumedHostCount", resumed.size).put("hostResumed", resumed.isNotEmpty())
++                .put("hostHasWindowFocus", resumed.singleOrNull()?.hasWindowFocus() ?: JSONObject.NULL)
++        }
++        result.put("interactive", requireNotNull(context.getSystemService(PowerManager::class.java)).isInteractive)
++            .put("keyguardLocked", requireNotNull(context.getSystemService(KeyguardManager::class.java)).isKeyguardLocked)
++            .put("queryEndElapsedMs", SystemClock.elapsedRealtime() - started)
++        return result
++    }
+ }
