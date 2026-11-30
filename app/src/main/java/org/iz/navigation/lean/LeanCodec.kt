@@ -5,7 +5,8 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 internal fun LeanCalibration.acceptsAlgorithm(version: String): Boolean {
-    val handlebar = version == HandlebarLeanEstimator.LEGACY_VERSION || version == HandlebarLeanEstimator.VERSION
+    val handlebar = version == HandlebarLeanEstimator.LEGACY_VERSION || version == HandlebarLeanEstimator.VERSION ||
+        version == HandlebarImuEstimator.VERSION
     return handlebar != bodyConfirmed
 }
 
@@ -204,11 +205,27 @@ internal object LeanCodec {
         require(value.curves.size <= MAX_CURVES && (value.frameRotation.isEmpty() || value.frameRotation.size == 9) &&
             value.frameRotation.all { it.isFinite() })
         val handlebarV2 = value.algorithmVersion == HandlebarLeanEstimator.VERSION
+        val imuReport = value.algorithmVersion == HandlebarImuEstimator.VERSION
+        if (imuReport) {
+            require(value.imuRejectMillis.keys.all { it in imuRejectReasons })
+            require(value.imuRejectMillis.values.all { it in 0..value.observedMillis })
+            require(value.leftDegrees == value.curves.mapNotNull { it.leftDegrees }.maxOrNull() &&
+                value.rightDegrees == value.curves.mapNotNull { it.rightDegrees }.maxOrNull())
+        } else require(value.imuRejectMillis.isEmpty())
         require(("HANDLEBAR_TIMING_ESTIMATED" in value.partialReasons) == value.curves.any { it.timingEstimated }) {
             "Report and curve timing confidence disagree"
         }
         val curves = JSONArray()
         value.curves.forEach { c ->
+            require((c.imuSource != null) == imuReport)
+            if (imuReport) require((c.leftDegrees == null) != (c.rightDegrees == null))
+            if (imuReport && c.latitude != null) {
+                require(c.startUtcMillis != null && c.endUtcMillis != null && c.endUtcMillis > c.startUtcMillis)
+            }
+            if (!imuReport) require(!c.imuIncludesBridge)
+            if (c.imuSource == LeanImuSource.IMU_BRIDGED) {
+                require(c.imuIncludesBridge && c.latitude == null && c.longitude == null)
+            }
             require(c.startElapsedNanos >= 0 && c.endElapsedNanos >= c.startElapsedNanos)
             require((c.latitude == null) == (c.longitude == null))
             require(c.latitude == null || c.latitude.isFinite() && c.latitude in -90.0..90.0)
@@ -220,9 +237,13 @@ internal object LeanCodec {
                 "lon" to c.longitude, "startUtc" to c.startUtcMillis, "endUtc" to c.endUtcMillis).apply {
                 if (handlebarV2) put("timingEstimated", c.timingEstimated)
                 else require(!c.timingEstimated) { "Unexpected timing estimate for legacy algorithm" }
+                c.imuSource?.let {
+                    put("imuSource", it.name)
+                    put("imuIncludesBridge", c.imuIncludesBridge)
+                }
             })
         }
-        return obj("version" to 1, "algorithm" to value.algorithmVersion, "calibration" to value.calibrationEpoch,
+        return obj("version" to if (imuReport) 2 else 1, "algorithm" to value.algorithmVersion, "calibration" to value.calibrationEpoch,
             "left" to angle(value.leftDegrees), "right" to angle(value.rightDegrees), "valid" to value.validMillis,
             "observed" to value.observedMillis, "reasons" to JSONArray(reasonsJson(value.partialReasons)),
             "curves" to curves, "frame" to JSONArray(value.frameRotation)).apply {
@@ -233,17 +254,23 @@ internal object LeanCodec {
                     "gyro" to streamJson(it.gyroscope, it.durationNanos)))
             }
             value.gnssDiagnostics?.let { put("gnssIssues", issueArray(it)) }
+            if (imuReport) put("imuRejectMillis", JSONObject(value.imuRejectMillis))
         }.toString()
     }
     fun estimate(raw: String): LeanEstimate {
         require(raw.length <= 1024 * 1024)
-        val j = JSONObject(raw); require(j.getInt("version") == 1)
+        val j = JSONObject(raw)
         val a = j.getJSONArray("curves"); require(a.length() <= MAX_CURVES)
         val f = j.getJSONArray("frame"); require(f.length() == 0 || f.length() == 9)
         val algorithm = j.text("algorithm", 120)
+        val imuReport = algorithm == HandlebarImuEstimator.VERSION
+        if (imuReport) require(j.long("version") == 2L)
+        else require(j.getInt("version") == 1)
+        require(j.has("imuRejectMillis") == imuReport)
         val result = LeanEstimate(algorithm, j.text("calibration"), j.optional("left"), j.optional("right"),
             j.long("valid"), j.long("observed"), reasons(j.getJSONArray("reasons").toString()),
             List(a.length()) { i -> a.getJSONObject(i).let {
+                require(it.has("imuIncludesBridge") == imuReport)
                 // V1 predates fallback timing. For V2 an omitted decision cannot authorize comparison.
                 require(algorithm != HandlebarLeanEstimator.VERSION || it.has("timingEstimated")) {
                     "Missing handlebar curve timing confidence"
@@ -251,7 +278,9 @@ internal object LeanCodec {
                 LeanCurveResult(it.long("start"), it.long("end"), it.optional("left"), it.optional("right"),
                     it.optional("lat"), it.optional("lon"),
                     if (it.isNull("startUtc")) null else it.long("startUtc"),
-                    if (it.isNull("endUtc")) null else it.long("endUtc"), it.flag("timingEstimated"))
+                    if (it.isNull("endUtc")) null else it.long("endUtc"), it.flag("timingEstimated"),
+                    if (it.has("imuSource")) LeanImuSource.valueOf(it.text("imuSource", 20)) else null,
+                    it.flag("imuIncludesBridge"))
             } }, List(f.length()) { f.getDouble(it) },
             if (j.has("sensorTiming")) j.getJSONObject("sensorTiming").let {
                 LeanSensorTiming(it.long("ns"), readStream(it.getJSONObject("accel")), readStream(it.getJSONObject("gyro")))
@@ -261,8 +290,15 @@ internal object LeanCodec {
                 LeanGnssDiagnostics(List(issues.length()) { i -> issues.getJSONObject(i).let {
                     LeanGnssIssue(it.text("code", 100), it.text("unit", 4), it.long("count"), it.long("ns"))
                 } })
-            } else null)
+            } else null,
+            if (imuReport) j.getJSONObject("imuRejectMillis").let { counts ->
+                require(counts.length() <= imuRejectReasons.size)
+                counts.keys().asSequence().associateWith { counts.long(it) }
+            } else emptyMap())
         estimateJson(result)
         return result
     }
+
+    private val imuRejectReasons = setOf("GYRO_GAP", "ACCEL_GAP", "STEERING_AMBIGUOUS",
+        "MOUNT_SHIFT", "NO_ANCHOR", "ANCHORS_DISAGREE", "GPS_GAP", "MOTION_UNSUPPORTED")
 }

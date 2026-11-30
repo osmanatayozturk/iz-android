@@ -34,6 +34,7 @@ android {
     compileSdk = 36
     testBuildType = providers.gradleProperty("izTestBuildType").orElse("debug").get()
     defaultConfig {
+        buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "false")
         applicationId = "org.iz.navigation"
         minSdk = 29
         targetSdk = 36
@@ -47,9 +48,17 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
+        getByName("debug") {
+            if (providers.gradleProperty("izHandlebarImuQa").orNull == "true") {
+                applicationIdSuffix = ".qagidonimu20261201"
+                manifestPlaceholders["appAuthRedirectScheme"] = "org.iz.navigation.qagidonimu20261201"
+                buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "true")
+            }
+        }
         // Device-only verification package; never replaces or reads the user's Play installation.
         create("batteryCheck") {
             initWith(getByName("debug"))
+            buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "false")
             applicationIdSuffix = ".batterycheck"
             versionNameSuffix = "-batterycheck"
             matchingFallbacks += listOf("debug")
@@ -68,6 +77,8 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     testOptions { unitTests.isReturnDefaultValues = true }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    sourceSets.getByName("test").java.srcDir("src/sharedTest/java")
+    sourceSets.getByName("androidTest").java.srcDir("src/sharedTest/java")
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 

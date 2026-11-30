@@ -83,12 +83,16 @@ data class LeanInputSession(
     val inputHash: String, val partialReasons: Set<String>, val droppedSamples: Long,
 )
 
+enum class LeanImuSource { GNSS_CORRECTED, IMU_BRIDGED }
+
 data class LeanCurveResult(
     val startElapsedNanos: Long, val endElapsedNanos: Long,
     val leftDegrees: Double?, val rightDegrees: Double?,
     val latitude: Double?, val longitude: Double?,
     val startUtcMillis: Long? = null, val endUtcMillis: Long? = null,
     val timingEstimated: Boolean = false,
+    val imuSource: LeanImuSource? = null,
+    val imuIncludesBridge: Boolean = imuSource == LeanImuSource.IMU_BRIDGED,
 )
 
 /** Peaks are nonnegative magnitudes, with direction carried by the field name. Missing is null. */
@@ -100,6 +104,7 @@ data class LeanEstimate(
     val frameRotation: List<Double> = emptyList(),
     val sensorTiming: LeanSensorTiming? = null,
     val gnssDiagnostics: LeanGnssDiagnostics? = null,
+    val imuRejectMillis: Map<String, Long> = emptyMap(),
 )
 
 interface LeanEstimator {
@@ -114,6 +119,7 @@ data class LeanJourneyReport(
     val algorithmVersions: Set<String>,
     val handlebar: LeanJourneyReport? = null,
     val sessionDetails: List<LeanReportSession> = emptyList(),
+    val imuRejectMillis: Map<String, Long> = emptyMap(),
 )
 
 /** Metadata only; raw BLOBs are streamed under the store snapshot lease. */

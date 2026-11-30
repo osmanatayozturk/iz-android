@@ -81,5 +81,11 @@ class CurvePassMatcherTest {
         assertNull(CurvePassMatcher.compare(current, previous, report(sample, sample))?.selected?.lean)
         val estimated = handles.copy(handlebar = report(sample.copy(timingEstimated = true)))
         assertNull(requireNotNull(CurvePassMatcher.compare(current, previous, estimated)).selected.lean)
+        val bridge = sample.copy(imuSource = org.iz.navigation.lean.LeanImuSource.IMU_BRIDGED)
+        assertNull(requireNotNull(CurvePassMatcher.compare(current, previous,
+            handles.copy(handlebar = report(bridge)))).selected.lean)
+        val corrected = sample.copy(imuSource = org.iz.navigation.lean.LeanImuSource.GNSS_CORRECTED)
+        assertEquals(comparison.selected.lean, requireNotNull(CurvePassMatcher.compare(current, previous,
+            handles.copy(handlebar = report(corrected)))).selected.lean)
     }
 }

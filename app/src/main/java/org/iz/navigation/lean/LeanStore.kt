@@ -244,11 +244,20 @@ class LeanStore internal constructor(
             estimate
         }
         results.forEach { reasons += it.partialReasons }
+        // The DAO already orders sessions by start. Monotonic times are comparable only
+        // within one session; an unlocated peak keeps its place without inventing UTC.
+        val curves = if (results.any { it.algorithmVersion == HandlebarImuEstimator.VERSION }) {
+            results.asSequence().flatMap { it.curves.sortedBy(LeanCurveResult::startElapsedNanos) }
+        } else {
+            results.asSequence().flatMap { it.curves }.sortedBy { it.startUtcMillis ?: Long.MAX_VALUE }
+        }
         return LeanJourneyReport(rows.any { it.state !in setOf("COMPLETE", "LIVE_ONLY") },
             results.mapNotNull { it.leftDegrees }.maxOrNull(), results.mapNotNull { it.rightDegrees }.maxOrNull(),
             results.sumOf { it.validMillis }, results.sumOf { it.observedMillis }, reasons,
-            results.flatMap { it.curves }.sortedBy { it.startUtcMillis ?: Long.MAX_VALUE }.take(LeanCodec.MAX_CURVES),
-            results.map { it.algorithmVersion }.toSet(), sessionDetails = details)
+            curves.take(LeanCodec.MAX_CURVES).toList(),
+            results.map { it.algorithmVersion }.toSet(), sessionDetails = details,
+            imuRejectMillis = results.flatMap { it.imuRejectMillis.entries }
+                .groupBy({ it.key }, { it.value }).mapValues { (_, durations) -> durations.sum() })
     }
 
     internal suspend fun pendingInputs(): List<LeanInputSession> = withContext(Dispatchers.IO) {
@@ -301,7 +310,12 @@ class LeanStore internal constructor(
                             record.elapsedNanos <= row.endedAtElapsedNanos) yield(record)
                     }
                 }
-                val selected = if (source.calibration.bodyConfirmed) estimator else HandlebarLeanEstimator()
+                val selected = when {
+                    source.calibration.bodyConfirmed -> estimator
+                    org.iz.navigation.BuildConfig.HANDLEBAR_IMU_REPORT && org.iz.navigation.BuildConfig.DEBUG &&
+                        org.iz.navigation.BuildConfig.APPLICATION_ID != "org.iz.navigation" -> HandlebarImuEstimator()
+                    else -> HandlebarLeanEstimator()
+                }
                 val timing = LeanSensorTimingCounter(source.startedAtElapsedNanos, requireNotNull(source.endedAtElapsedNanos))
                 val counted = records.onEach(timing::accept).iterator()
                 val estimate = selected.estimate(source, counted.asSequence(), checkAllowed)

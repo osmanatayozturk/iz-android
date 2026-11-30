@@ -4,7 +4,7 @@ package org.iz.navigation.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +29,7 @@ import org.iz.navigation.data.Journey
 import org.iz.navigation.data.JourneyStatus
 import org.iz.navigation.data.Transport
 import org.iz.navigation.lean.*
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -224,15 +225,34 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
     val handlebar = mount == LeanMount.HANDLEBAR
     val mountLabel = if (handlebar) "Gidon" else "Gövde"
     val liveOnly = handlebar && report.sessionDetails.isNotEmpty() && report.sessionDetails.all { it.liveOnly }
+    val imuV3 = handlebar && "handlebar-imu-v3" in report.algorithmVersions
+    val completed = journey.endedAt != null && !report.pending
     if (liveOnly) {
         Text("Gidonda canlı yatış", Modifier.testTag(reportTag).semantics { heading() },
             style = MaterialTheme.typography.titleMedium)
     } else {
         if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
         Text(description, Modifier.testTag(reportTag), style = MaterialTheme.typography.bodySmall)
+        if (imuV3 && completed) {
+            Text("Sürüş sonu sensör hesabı", Modifier.testTag("$reportTag-imu-v3"),
+                style = MaterialTheme.typography.labelLarge)
+            Text("Geçerli kapsam ${leanImuReportDuration(report.validMillis)} / gözlenen ${leanImuReportDuration(report.observedMillis)}",
+                Modifier.testTag("$reportTag-imu-coverage"), style = MaterialTheme.typography.bodySmall)
+        }
         if (journey.endedAt == null) Text("Rapor yolculuk bittikten sonra hazırlanır.")
         else if (report.pending) Text("Hazırlanacak · Kayıt ve navigasyon bitmeli, pil en az %20 olmalı.")
-        else if (report.leftDegrees == null && report.rightDegrees == null) Text("Kullanılabilir yatış tahmini yok. Önceki yolculuklara sonradan değer eklenmez.")
+        else if (report.leftDegrees == null && report.rightDegrees == null) {
+            if (imuV3) {
+                Text(if (report.validMillis > 0L) {
+                    "Geçerli kapsamda listelenecek viraj bulunamadı."
+                } else {
+                    "Sürüş sonu yatış tahmini üretilemedi."
+                })
+                LeanImuDominantRejections(report.imuRejectMillis, reportTag)
+            } else {
+                Text("Kullanılabilir yatış tahmini yok. Önceki yolculuklara sonradan değer eklenmez.")
+            }
+        }
         else {
             fun angle(value: Double?) = value?.takeIf { it.isFinite() }?.let { "${it.roundToInt()}°" } ?: "Kullanılamıyor"
             if (handlebar && "HANDLEBAR_TIMING_ESTIMATED" in report.partialReasons) {
@@ -245,22 +265,38 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
                 TextButton(onClick = { curves = !curves }, modifier = Modifier.testTag("$reportTag-curves")) {
                     Text(if (curves) "$mountLabel virajlarını gizle" else "$mountLabel virajlarını göster (${report.curves.size})")
                 }
-                if (curves) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
-                    items(report.curves) { curve ->
-                        val time = curve.startUtcMillis?.let { SimpleDateFormat("HH:mm:ss", Locale.forLanguageTag("tr-TR")).format(Date(it)) } ?: "Saat eşlenemedi"
-                        Text("$time · Sol ${angle(curve.leftDegrees)} · Sağ ${angle(curve.rightDegrees)}", style = MaterialTheme.typography.bodyMedium)
-                        if (handlebar && curve.timingEstimated) {
-                            Text("Düşük güven · GPS zaman belirsizliği bildirilmedi. Yatış, hareket ve sensör uyumundan tahmin edildi.",
-                                style = MaterialTheme.typography.bodySmall)
+                if (curves) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp).testTag("$reportTag-curve-list")) {
+                    itemsIndexed(report.curves) { index, curve ->
+                        Column(Modifier.fillMaxWidth().testTag("$reportTag-curve-$index")) {
+                            val time = curve.startUtcMillis?.let { SimpleDateFormat("HH:mm:ss", Locale.forLanguageTag("tr-TR")).format(Date(it)) } ?: "Saat eşlenemedi"
+                            Text("$time · Sol ${angle(curve.leftDegrees)} · Sağ ${angle(curve.rightDegrees)}", style = MaterialTheme.typography.bodyMedium)
+                            if (imuV3) {
+                                val source = when (curve.imuSource) {
+                                    LeanImuSource.GNSS_CORRECTED -> "GPS ile düzeltilen tahmin"
+                                    LeanImuSource.IMU_BRIDGED -> "Sensörle tamamlanan tepe"
+                                    null -> null
+                                }
+                                source?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                if (curve.imuSource == LeanImuSource.GNSS_CORRECTED && curve.imuIncludesBridge) {
+                                    Text("Virajın bir bölümü sensörle tamamlandı.", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (handlebar && curve.timingEstimated) {
+                                Text("Düşük güven · GPS zaman belirsizliği bildirilmedi. Yatış, hareket ve sensör uyumundan tahmin edildi.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            val bridgedPeak = imuV3 && curve.imuSource == LeanImuSource.IMU_BRIDGED
+                            if (!bridgedPeak && curve.latitude != null && curve.longitude != null) {
+                                Text(String.format(Locale.ROOT, "Rota noktası %.5f, %.5f", curve.latitude, curve.longitude),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            HorizontalDivider()
                         }
-                        if (curve.latitude != null && curve.longitude != null) Text(String.format(Locale.ROOT, "Rota noktası %.5f, %.5f", curve.latitude, curve.longitude), style = MaterialTheme.typography.bodySmall)
-                        HorizontalDivider()
                     }
                 }
             }
         }
     }
-    val completed = journey.endedAt != null && !report.pending
     if (completed || report.partialReasons.isNotEmpty() || report.sessionDetails.isNotEmpty()) {
         TextButton(onClick = { coverage = !coverage }, modifier = Modifier.testTag("$reportTag-coverage")) {
             Text(if (liveOnly) {
@@ -271,7 +307,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
         }
         if (coverage) {
             if (!liveOnly) {
-                if (completed) Text("Geçerli kapsam ${report.validMillis / 1000} sn / gözlenen ${report.observedMillis / 1000} sn",
+                if (completed && !imuV3) Text("Geçerli kapsam ${report.validMillis / 1000} sn / gözlenen ${report.observedMillis / 1000} sn",
                     style = MaterialTheme.typography.bodySmall)
                 report.partialReasons.map(::leanPartialLabel).distinct().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
@@ -280,6 +316,34 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
             }
         }
     }
+}
+
+@Composable
+private fun LeanImuDominantRejections(rejectMillis: Map<String, Long>, reportTag: String) {
+    val recorded = rejectMillis.filterValues { it > 0 }
+    val longest = recorded.values.maxOrNull() ?: return
+    recorded.filterValues { it == longest }.keys.sorted().forEach { code ->
+        val label = when (code) {
+            "GYRO_GAP" -> "Jiroskop ölçümlerinde kesinti"
+            "ACCEL_GAP" -> "İvmeölçer ölçümlerinde kesinti"
+            "STEERING_AMBIGUOUS" -> "Gidon hareketi ve yatış ayrıştırılamadı"
+            "MOUNT_SHIFT" -> "Telefonun sabit montajıyla uyuşmayan hareket"
+            "NO_ANCHOR" -> "Güvenilir yatış referansı bulunamadı"
+            "ANCHORS_DISAGREE" -> "Yatış referansları uyuşmadı"
+            "GPS_GAP" -> "GPS ölçümlerinde kesinti"
+            "MOTION_UNSUPPORTED" -> "Sürüş hareketi yatış tahminine uygun değildi"
+            else -> null
+        }
+        if (label != null) Text("Elenen bölümlerde baskın neden · $label · ${leanImuReportDuration(longest)}",
+            Modifier.testTag("$reportTag-imu-reason-$code"), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun leanImuReportDuration(millis: Long): String {
+    val format = NumberFormat.getNumberInstance(Locale.forLanguageTag("tr-TR"))
+    format.maximumFractionDigits = 3
+    format.isGroupingUsed = false
+    return "${format.format(millis / 1000.0)} sn"
 }
 
 private fun leanPartialLabel(reason: String): String {
