@@ -198,6 +198,29 @@ internal object LeanCodec {
         }
     }
 
+    fun validateImuCurveTimes(value: LeanEstimate, startUtc: Long, startNanos: Long, endNanos: Long?) {
+        if (!HandlebarImuEstimator.isImuReport(value.algorithmVersion) || value.curves.isEmpty()) return
+        require(startUtc > 0 && startNanos >= 0 && endNanos != null && endNanos >= startNanos)
+        val span = endNanos - startNanos
+        require(startUtc <= Long.MAX_VALUE - span / 1_000_000)
+        fun checkEndpoint(time: Long, utc: Long?) {
+            require(time in startNanos..endNanos)
+            if (utc == null) return
+            require(utc > 0)
+            // UTC comes from a nearby real fix inside the session, not the IMU sample itself.
+            val offset = time - startNanos
+            val radius = HandlebarImuEstimator.MAX_PEAK_FIX_DELTA
+            val firstFixMs = (offset - minOf(offset, radius)) / 1_000_000
+            val lastFixMs = (offset + minOf(span - offset, radius)) / 1_000_000
+            val tolerance = HandlebarImuEstimator.MAX_FIX_UTC_ERROR_MS
+            require(utc - startUtc in (firstFixMs - tolerance)..(lastFixMs + tolerance))
+        }
+        for (curve in value.curves) {
+            checkEndpoint(curve.startElapsedNanos, curve.startUtcMillis)
+            checkEndpoint(curve.endElapsedNanos, curve.endUtcMillis)
+        }
+    }
+
     fun estimateJson(value: LeanEstimate): String {
         require(value.algorithmVersion.matches(Regex("[A-Za-z0-9_.-]{1,120}")) &&
             value.calibrationEpoch.isNotBlank() && value.calibrationEpoch.length <= 200)
@@ -207,6 +230,7 @@ internal object LeanCodec {
         val handlebarV2 = value.algorithmVersion == HandlebarLeanEstimator.VERSION
         val imuReport = HandlebarImuEstimator.isImuReport(value.algorithmVersion)
         if (imuReport) {
+            require(value.validMillis > 0 || value.curves.isEmpty())
             require(value.imuRejectMillis.keys.all { it in imuRejectReasons })
             require(value.imuRejectMillis.values.all { it in 0..value.observedMillis })
             require(value.leftDegrees == value.curves.mapNotNull { it.leftDegrees }.maxOrNull() &&
@@ -219,6 +243,7 @@ internal object LeanCodec {
         value.curves.forEach { c ->
             require((c.imuSource != null) == imuReport)
             if (imuReport) require((c.leftDegrees == null) != (c.rightDegrees == null))
+            if (imuReport && c.startUtcMillis != null) require(c.endUtcMillis != null && c.endUtcMillis > c.startUtcMillis)
             if (imuReport && c.latitude != null) {
                 require(c.startUtcMillis != null && c.endUtcMillis != null && c.endUtcMillis > c.startUtcMillis)
             }

@@ -7,6 +7,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HandlebarStoragePolicyTest {
+    @Test fun imuReportsRequireCoverageAndSessionAlignedCurveTimes() {
+        val start = 2_000_000_000L
+        val utc = 1_700_000_000_000L
+        val input = LeanInputSession(LeanSessionToken("11111111-2222-4333-8444-555555555555", "trip", 1),
+            bars, "boot", utc, start, start + 4_000_000_000L, "0".repeat(64), emptySet(), 0)
+        val curve = LeanCurveResult(start + 1_000_000_000L, start + 2_000_000_000L, null, 15.0, null, null,
+            utc + 1185, utc + 2185, imuSource = LeanImuSource.GNSS_CORRECTED)
+        for (version in listOf("handlebar-imu-v3", HandlebarImuEstimator.VERSION)) {
+            val estimate = LeanEstimate(version, bars.epoch, null, 15.0, 1000, 4000, emptySet(), listOf(curve))
+            fun session(result: LeanEstimate) = listOf(LeanBackupSession(input, "COMPLETE", emptyList(), result))
+            fun accepted(result: LeanEstimate) {
+                assertEquals(session(result), LeanBackupCodec.decode(LeanBackupCodec.encode(session(result))))
+            }
+            fun rejected(result: LeanEstimate) {
+                assertThrows(IllegalArgumentException::class.java) { LeanBackupCodec.validate(session(result)) }
+            }
+            accepted(estimate)
+            accepted(estimate.copy(curves = listOf(curve.copy(startUtcMillis = null, endUtcMillis = null,
+                imuSource = LeanImuSource.IMU_BRIDGED, imuIncludesBridge = true))))
+            accepted(estimate.copy(validMillis = 0, rightDegrees = null, curves = emptyList()))
+            rejected(estimate.copy(validMillis = 0))
+            rejected(estimate.copy(curves = listOf(curve.copy(startUtcMillis = utc + 814))))
+            rejected(estimate.copy(curves = listOf(curve.copy(endUtcMillis = utc + 2186))))
+            rejected(estimate.copy(curves = listOf(curve.copy(startElapsedNanos = start, startUtcMillis = utc - 151))))
+            rejected(estimate.copy(curves = listOf(curve.copy(endUtcMillis = Long.MAX_VALUE))))
+        }
+    }
+
     private val body = LeanCalibration("mount-1", 1L, listOf(0.0, 0.0, 9.81), listOf(0.0, 0.0, 0.0))
     private val bars = body.copy(bodyConfirmed = false, steeringAxis = listOf(0.0, 0.6, 0.8))
     private val journey = Journey(id = "trip", transport = Transport.MOTORCYCLE, startedAt = 1L)

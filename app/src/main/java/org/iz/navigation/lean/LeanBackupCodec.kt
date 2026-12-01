@@ -90,6 +90,7 @@ internal object LeanBackupCodec {
             require((session.state == "COMPLETE") == (session.result != null))
             session.result?.let { result ->
                 LeanCodec.estimateJson(result)
+                LeanCodec.validateImuCurveTimes(result, input.startedAtUtc, input.startedAtElapsedNanos, end)
                 require(result.calibrationEpoch == input.calibration.epoch)
                 require(result.sensorTiming == null || result.sensorTiming.durationNanos == end - input.startedAtElapsedNanos)
                 require(input.calibration.acceptsAlgorithm(result.algorithmVersion))

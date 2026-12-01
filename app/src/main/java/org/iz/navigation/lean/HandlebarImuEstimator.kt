@@ -266,7 +266,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
         private fun fixIssues(fix: LeanGnssRecord): Set<LeanGnssIssueCode> = buildSet {
             val expectedUtc = session.startedAtUtc + (fix.elapsedNanos - session.startedAtElapsedNanos) / MS
             val arrival = fix.singleFixReceivedElapsedNanos
-            if (fix.utcMillis <= 0 || abs(fix.utcMillis.toDouble() - expectedUtc) > 150.0) add(CLOCK_DISCONTINUITY)
+            if (fix.utcMillis <= 0 || abs(fix.utcMillis - expectedUtc) > MAX_FIX_UTC_ERROR_MS) add(CLOCK_DISCONTINUITY)
             addAll(LeanGnssQuality.fixIssues(fix, LeanMount.HANDLEBAR))
             if (arrival != null) {
                 remove(GNSS_TIME_UNCERTAINTY_MISSING)
@@ -502,7 +502,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
         private const val MIN_FIX_STEP = 500_000_000L
         private const val MAX_ANCHOR_STEP = 1_500_000_000L
         private const val MAX_IMU_STEP = 50_000_000L
-        private const val MAX_PEAK_FIX_DELTA = 35_000_000L
+        internal const val MAX_PEAK_FIX_DELTA = 35_000_000L
+        internal const val MAX_FIX_UTC_ERROR_MS = 150L
         private const val MAX_PEAK_FIX_UNCERTAINTY = 30_000_000.0
         private const val MAX_PEAK_ACCURACY_METERS = 3.0
         private const val MAX_FIX_MOVEMENT_METERS = 1.25

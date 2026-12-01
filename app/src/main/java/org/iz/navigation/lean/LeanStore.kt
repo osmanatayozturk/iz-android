@@ -230,6 +230,7 @@ class LeanStore internal constructor(
                     require(result.journeyId == row.journeyId && result.sessionId == row.id &&
                         result.calibrationEpoch == calibration.epoch && calibration.acceptsAlgorithm(result.algorithmVersion))
                     LeanCodec.estimate(result.payload).also {
+                        LeanCodec.validateImuCurveTimes(it, row.startedAtUtc, row.startedAtElapsedNanos, row.endedAtElapsedNanos)
                         require(it.calibrationEpoch == calibration.epoch && it.algorithmVersion == result.algorithmVersion)
                         require(it.sensorTiming == null || it.sensorTiming.durationNanos ==
                             row.endedAtElapsedNanos?.minus(row.startedAtElapsedNanos))
@@ -344,6 +345,7 @@ class LeanStore internal constructor(
             val source = input(row, dao.chunkInfos(row.id))
             if (source.inputHash != expectedHash || estimate.calibrationEpoch != source.calibration.epoch) return@withTransaction false
             if (!source.calibration.acceptsAlgorithm(estimate.algorithmVersion)) return@withTransaction false
+            LeanCodec.validateImuCurveTimes(estimate, source.startedAtUtc, source.startedAtElapsedNanos, source.endedAtElapsedNanos)
             val prior = dao.result(row.id)
             if (prior != null) return@withTransaction prior.inputHash == expectedHash
             dao.insert(LeanResultEntity(row.id, row.journeyId, expectedHash, estimate.algorithmVersion, estimate.calibrationEpoch, encoded))
@@ -443,6 +445,7 @@ class LeanStore internal constructor(
                 require(input(row, dao.chunkInfos(row.id)).inputHash == source.inputHash) { "Sensör kaynak kimliği eşleşmedi." }
             session.result?.let { result ->
                 require(session.state == "COMPLETE" && result.calibrationEpoch == source.calibration.epoch)
+                LeanCodec.validateImuCurveTimes(result, source.startedAtUtc, source.startedAtElapsedNanos, source.endedAtElapsedNanos)
                 dao.insert(LeanResultEntity(row.id, row.journeyId, source.inputHash, result.algorithmVersion,
                     result.calibrationEpoch, LeanCodec.estimateJson(result)))
             }
