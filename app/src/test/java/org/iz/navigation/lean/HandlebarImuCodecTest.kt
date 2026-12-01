@@ -15,6 +15,8 @@ class HandlebarImuCodecTest {
 
     @Test fun bridgeKeepsItsSourceWithoutCoordinatesAndWithRejectionDuration() {
         val payload = LeanCodec.estimateJson(result)
+        val previous = result.copy(algorithmVersion = "handlebar-imu-v3")
+        assertEquals(previous, LeanCodec.estimate(LeanCodec.estimateJson(previous)))
         assertEquals(2, JSONObject(payload).getInt("version"))
         assertEquals(result, LeanCodec.estimate(payload))
         val mixed = result.copy(curves = listOf(curve.copy(imuSource = LeanImuSource.GNSS_CORRECTED,

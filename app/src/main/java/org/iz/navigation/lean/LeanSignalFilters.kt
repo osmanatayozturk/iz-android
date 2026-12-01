@@ -52,6 +52,7 @@ internal object LeanSignalFilters {
 }
 
 internal data class LeanVector(val x: Double, val y: Double, val z: Double) {
+    operator fun plus(other: LeanVector) = LeanVector(x + other.x, y + other.y, z + other.z)
     fun dot(other: LeanVector) = x * other.x + y * other.y + z * other.z
     fun cross(other: LeanVector) = LeanVector(y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x)
     operator fun minus(other: LeanVector) = LeanVector(x - other.x, y - other.y, z - other.z)

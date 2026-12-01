@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 internal fun LeanCalibration.acceptsAlgorithm(version: String): Boolean {
     val handlebar = version == HandlebarLeanEstimator.LEGACY_VERSION || version == HandlebarLeanEstimator.VERSION ||
-        version == HandlebarImuEstimator.VERSION
+        HandlebarImuEstimator.isImuReport(version)
     return handlebar != bodyConfirmed
 }
 
@@ -205,7 +205,7 @@ internal object LeanCodec {
         require(value.curves.size <= MAX_CURVES && (value.frameRotation.isEmpty() || value.frameRotation.size == 9) &&
             value.frameRotation.all { it.isFinite() })
         val handlebarV2 = value.algorithmVersion == HandlebarLeanEstimator.VERSION
-        val imuReport = value.algorithmVersion == HandlebarImuEstimator.VERSION
+        val imuReport = HandlebarImuEstimator.isImuReport(value.algorithmVersion)
         if (imuReport) {
             require(value.imuRejectMillis.keys.all { it in imuRejectReasons })
             require(value.imuRejectMillis.values.all { it in 0..value.observedMillis })
@@ -263,7 +263,7 @@ internal object LeanCodec {
         val a = j.getJSONArray("curves"); require(a.length() <= MAX_CURVES)
         val f = j.getJSONArray("frame"); require(f.length() == 0 || f.length() == 9)
         val algorithm = j.text("algorithm", 120)
-        val imuReport = algorithm == HandlebarImuEstimator.VERSION
+        val imuReport = HandlebarImuEstimator.isImuReport(algorithm)
         if (imuReport) require(j.long("version") == 2L)
         else require(j.getInt("version") == 1)
         require(j.has("imuRejectMillis") == imuReport)

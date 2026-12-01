@@ -246,7 +246,7 @@ class LeanStore internal constructor(
         results.forEach { reasons += it.partialReasons }
         // The DAO already orders sessions by start. Monotonic times are comparable only
         // within one session; an unlocated peak keeps its place without inventing UTC.
-        val curves = if (results.any { it.algorithmVersion == HandlebarImuEstimator.VERSION }) {
+        val curves = if (results.any { HandlebarImuEstimator.isImuReport(it.algorithmVersion) }) {
             results.asSequence().flatMap { it.curves.sortedBy(LeanCurveResult::startElapsedNanos) }
         } else {
             results.asSequence().flatMap { it.curves }.sortedBy { it.startUtcMillis ?: Long.MAX_VALUE }

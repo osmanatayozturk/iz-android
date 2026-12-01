@@ -90,7 +90,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
 
     private data class Anchor(val first: LeanGnssRecord, val last: LeanGnssRecord, val bank: Double,
                               val yaw: Double, val utcTrusted: Boolean)
-    private data class Sample(val time: Long, val gyro: LeanVector, val force: LeanVector)
+    private data class Sample(val time: Long, val gyro: LeanVector, val force: LeanVector,
+                              val intervalTransverse: Double? = null)
     private data class Motion(val rollRate: Double, val steerRate: Double)
     private data class Failure(val from: Long, val until: Long, val reason: Reject)
 
@@ -227,7 +228,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 !trackAgrees(a, b, speed * dt, heading, change)) reject(Reject.MOTION_UNSUPPORTED)
             var steer = 0.0
             var previousTime: Long? = null
-            val samples = samples(a.elapsedNanos, b.elapsedNanos)
+            val samples = equilibriumSamples(samples(a.elapsedNanos, b.elapsedNanos), (vb - va) / dt)
             for (sample in samples) {
                 val motion = motion(frame, sample, bank, speed, yaw)
                 if (abs(motion.rollRate) > .18) reject(Reject.NO_ANCHOR)
@@ -270,7 +271,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 if (abs(vb - va) / seconds(until - from) > 1.25) reject(Reject.MOTION_UNSUPPORTED)
                 if (abs(beforeBank - afterBank) > MAX_ANCHOR_DELTA ||
                     (yaw == null && beforeBank * afterBank <= 0.0)) reject(Reject.ANCHORS_DISAGREE)
-                val samples = samples(from, until)
+                val rows = samples(from, until)
+                val samples = if (yaw == null) rows else equilibriumSamples(rows, (vb - va) / seconds(until - from))
                 val forward = integrate(samples, frame, from, until, va, vb, beforeBank, yaw, backwards = false)
                 val backward = integrate(samples, frame, from, until, va, vb, afterBank, yaw, backwards = true)
                 val points = samples.mapIndexed { index, sample ->
@@ -296,6 +298,30 @@ internal class HandlebarImuEstimator : LeanEstimator {
 
         private fun discardFailures(through: Long) {
             while (failures.firstOrNull()?.let { it.until <= through } == true) failures.removeFirst()
+        }
+
+        // Course change and speed change describe the whole interval between fixes.
+        // Compare balance against the IMU mean over that interval. Retain each
+        // angular rate for steering separation and bidirectional roll integration.
+        private fun equilibriumSamples(rows: List<Sample>, longitudinal: Double): List<Sample> {
+            var forceIntegral = LeanVector(0.0, 0.0, 0.0)
+            var transverseIntegral = 0.0
+            for (i in 1 until rows.size) {
+                val a = rows[i - 1]
+                val b = rows[i]
+                val halfStep = seconds(b.time - a.time) * .5
+                forceIntegral += (a.force + b.force) * halfStep
+                transverseIntegral += (a.gyro + b.gyro).dot(frame.right) * halfStep
+            }
+            val duration = seconds(rows.last().time - rows.first().time)
+            val mean = forceIntegral * (1.0 / duration)
+            val transverse = transverseIntegral / duration
+            val balanced = mean - frame.forward * longitudinal
+            return rows.map { sample ->
+                if (sample.force.norm() !in 8.2..17.0 || (sample.force - mean).norm() > 3.5)
+                    reject(Reject.MOTION_UNSUPPORTED)
+                sample.copy(force = balanced, intervalTransverse = transverse)
+            }
         }
 
         private fun samples(from: Long, until: Long): List<Sample> {
@@ -427,7 +453,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
     }
 
     companion object {
-        const val VERSION = "handlebar-imu-v3"
+        const val VERSION = "handlebar-imu-v4"
+        fun isImuReport(version: String) = version == VERSION || version == "handlebar-imu-v3"
         private const val MS = 1_000_000L
         private const val DAY_NANOS = 86_400_000_000_000L
         private const val REORDER_NANOS = 2_000_000_000L
@@ -488,7 +515,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
             val transverse = sample.gyro.dot(frame.right)
             val yaw = knownYaw ?: (transverse / sine)
             if (abs(yaw) > 1.0 || knownYaw == null && yaw * bank <= 0) reject(Reject.MOTION_UNSUPPORTED)
-            if (knownYaw != null && abs(transverse - yaw * sine) > .075) reject(Reject.MOTION_UNSUPPORTED)
+            if (knownYaw != null && abs((sample.intervalTransverse ?: transverse) - yaw * sine) > .075)
+                reject(Reject.MOTION_UNSUPPORTED)
             val steer = (sample.gyro.dot(frame.up) + yaw * cos(bank)) / frame.steerUp
             val roll = sample.gyro.dot(frame.forward) - steer * frame.steerForward
             if (abs(steer) > .13) reject(Reject.STEERING_AMBIGUOUS)

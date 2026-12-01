@@ -225,7 +225,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
     val handlebar = mount == LeanMount.HANDLEBAR
     val mountLabel = if (handlebar) "Gidon" else "Gövde"
     val liveOnly = handlebar && report.sessionDetails.isNotEmpty() && report.sessionDetails.all { it.liveOnly }
-    val imuV3 = handlebar && "handlebar-imu-v3" in report.algorithmVersions
+    val imuReport = handlebar && report.algorithmVersions.any(HandlebarImuEstimator::isImuReport)
     val completed = journey.endedAt != null && !report.pending
     if (liveOnly) {
         Text("Gidonda canlı yatış", Modifier.testTag(reportTag).semantics { heading() },
@@ -233,7 +233,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
     } else {
         if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
         Text(description, Modifier.testTag(reportTag), style = MaterialTheme.typography.bodySmall)
-        if (imuV3 && completed) {
+        if (imuReport && completed) {
             Text("Sürüş sonu sensör hesabı", Modifier.testTag("$reportTag-imu-v3"),
                 style = MaterialTheme.typography.labelLarge)
             Text("Geçerli kapsam ${leanImuReportDuration(report.validMillis)} / gözlenen ${leanImuReportDuration(report.observedMillis)}",
@@ -242,7 +242,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
         if (journey.endedAt == null) Text("Rapor yolculuk bittikten sonra hazırlanır.")
         else if (report.pending) Text("Hazırlanacak · Kayıt ve navigasyon bitmeli, pil en az %20 olmalı.")
         else if (report.leftDegrees == null && report.rightDegrees == null) {
-            if (imuV3) {
+            if (imuReport) {
                 Text(if (report.validMillis > 0L) {
                     "Geçerli kapsamda listelenecek viraj bulunamadı."
                 } else {
@@ -270,7 +270,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
                         Column(Modifier.fillMaxWidth().testTag("$reportTag-curve-$index")) {
                             val time = curve.startUtcMillis?.let { SimpleDateFormat("HH:mm:ss", Locale.forLanguageTag("tr-TR")).format(Date(it)) } ?: "Saat eşlenemedi"
                             Text("$time · Sol ${angle(curve.leftDegrees)} · Sağ ${angle(curve.rightDegrees)}", style = MaterialTheme.typography.bodyMedium)
-                            if (imuV3) {
+                            if (imuReport) {
                                 val source = when (curve.imuSource) {
                                     LeanImuSource.GNSS_CORRECTED -> "GPS ile düzeltilen tahmin"
                                     LeanImuSource.IMU_BRIDGED -> "Sensörle tamamlanan tepe"
@@ -285,7 +285,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
                                 Text("Düşük güven · GPS zaman belirsizliği bildirilmedi. Yatış, hareket ve sensör uyumundan tahmin edildi.",
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            val bridgedPeak = imuV3 && curve.imuSource == LeanImuSource.IMU_BRIDGED
+                            val bridgedPeak = imuReport && curve.imuSource == LeanImuSource.IMU_BRIDGED
                             if (!bridgedPeak && curve.latitude != null && curve.longitude != null) {
                                 Text(String.format(Locale.ROOT, "Rota noktası %.5f, %.5f", curve.latitude, curve.longitude),
                                     style = MaterialTheme.typography.bodySmall)
@@ -307,7 +307,7 @@ private fun LeanReportSection(journey: Journey, report: LeanJourneyReport, title
         }
         if (coverage) {
             if (!liveOnly) {
-                if (completed && !imuV3) Text("Geçerli kapsam ${report.validMillis / 1000} sn / gözlenen ${report.observedMillis / 1000} sn",
+                if (completed && !imuReport) Text("Geçerli kapsam ${report.validMillis / 1000} sn / gözlenen ${report.observedMillis / 1000} sn",
                     style = MaterialTheme.typography.bodySmall)
                 report.partialReasons.map(::leanPartialLabel).distinct().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
