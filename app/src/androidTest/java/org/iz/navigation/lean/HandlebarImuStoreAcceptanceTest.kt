@@ -26,7 +26,7 @@ import org.junit.runner.RunWith
 class HandlebarImuStoreAcceptanceTest {
     @Test fun recordedSensorPeakSurvivesAnalysisAndZipWithoutLocation() = runBlocking(Dispatchers.IO) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        check(BuildConfig.HANDLEBAR_IMU_REPORT && context.packageName == "org.iz.navigation.qagidonimu20261201")
+        check(BuildConfig.HANDLEBAR_IMU_REPORT)
         val source = Room.inMemoryDatabaseBuilder(context, DiaryDatabase::class.java).build()
         val restored = Room.inMemoryDatabaseBuilder(context, DiaryDatabase::class.java).build()
         try {

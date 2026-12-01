@@ -312,8 +312,7 @@ class LeanStore internal constructor(
                 }
                 val selected = when {
                     source.calibration.bodyConfirmed -> estimator
-                    org.iz.navigation.BuildConfig.HANDLEBAR_IMU_REPORT && org.iz.navigation.BuildConfig.DEBUG &&
-                        org.iz.navigation.BuildConfig.APPLICATION_ID != "org.iz.navigation" -> HandlebarImuEstimator()
+                    org.iz.navigation.BuildConfig.HANDLEBAR_IMU_REPORT -> HandlebarImuEstimator()
                     else -> HandlebarLeanEstimator()
                 }
                 val timing = LeanSensorTimingCounter(source.startedAtElapsedNanos, requireNotNull(source.endedAtElapsedNanos))

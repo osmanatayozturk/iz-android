@@ -72,7 +72,7 @@ class LeanDiagnosticReportAcceptanceTest {
             val profile = LeanCalibration(
                 epoch = "qa-handlebar", createdAt = UTC_START - 1L,
                 uprightGravity = listOf(0.0, 0.0, 9.81), gyroBias = listOf(0.0, 0.0, 0.0),
-                bodyConfirmed = false, steeringAxis = listOf(0.0, 0.0, 1.0),
+                bodyConfirmed = false, steeringAxis = listOf(-0.6, 0.0, 0.8),
             )
             diary.save(trip)
             val current = requireNotNull(store.begin(trip.id, profile, "qa-boot", UTC_START, START))

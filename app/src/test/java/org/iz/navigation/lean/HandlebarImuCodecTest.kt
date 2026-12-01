@@ -13,6 +13,26 @@ class HandlebarImuCodecTest {
     private val result = LeanEstimate(HandlebarImuEstimator.VERSION, "profile", 18.5, null, 1000, 1600,
         emptySet(), listOf(curve), imuRejectMillis = mapOf("GYRO_GAP" to 600L))
 
+    @Test fun onlyActualGpsRejectionsSurviveReportRoundTrip() {
+        val (session, records) = handlebarImuTurnFixture(missing = emptySet(), peakDegreesOverAnchor = 0.0)
+        val end = session.startedAtElapsedNanos + 1_000_000_000L
+        fun report(change: (LeanGnssRecord) -> LeanGnssRecord): LeanEstimate {
+            val rows = records.asSequence().filter { it.elapsedNanos <= end }.map {
+                if (it is LeanGnssRecord) change(it) else it
+            }
+            val measured = HandlebarImuEstimator().estimate(session.copy(endedAtElapsedNanos = end), rows) {}
+            return LeanCodec.estimate(LeanCodec.estimateJson(measured)).also { assertEquals(measured, it) }
+        }
+        val accepted = report { it.copy(elapsedUncertaintyNanos = null) }
+        assertEquals(1000L, accepted.validMillis)
+        assertTrue(requireNotNull(accepted.gnssDiagnostics).issues.isEmpty())
+        assertEquals(LeanImuSource.GNSS_CORRECTED, accepted.curves.single().imuSource)
+        val rejected = report { it.copy(elapsedUncertaintyNanos = null, bearingAccuracyDegrees = 7.0) }
+        assertEquals(0L, rejected.validMillis)
+        assertEquals(listOf(LeanGnssIssue("GNSS_BEARING_ACCURACY_OUT_OF_RANGE", "pair", 1, 1_000_000_000L)),
+            requireNotNull(rejected.gnssDiagnostics).issues)
+    }
+
     @Test fun bridgeKeepsItsSourceWithoutCoordinatesAndWithRejectionDuration() {
         val payload = LeanCodec.estimateJson(result)
         val previous = result.copy(algorithmVersion = "handlebar-imu-v3")

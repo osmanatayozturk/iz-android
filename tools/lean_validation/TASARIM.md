@@ -2,7 +2,7 @@
 
 Gidon seçiliyken dik motosiklette düz–sol–sağ–düz park kalibrasyonu tamamlanır. Her adımda ilerleme ve ses veya titreşim geri bildirimi verilir. Aynı montajda iptal edilen yenileme önceki geçerli profili korur. Bağlantı değişikliği profili geçersiz kılar. Sürüş sonunda güvenilir virajlar ve bunlardan elde edilen en yüksek sol/sağ tahminleri gösterilir. Geçerli viraj bulunmazsa nedeni ve kapsama süresi gösterilir. Gidon ve gövde oturumları, kalibrasyonları ve sonuçları ayrılır. Eski gövde kayıtları ve yedekleri okunur.
 
-Gidon QA paketinde ayrı hesap kullanır. Parkta direksiyon hareketi sahte viraj üretmemelidir. Normal pakete açılması bağımsız, zaman eşlenmiş şasi referansıyla saha doğrulamasına bağlıdır. Hem düşük hızlı hem akıcı sınıfta, doğrulama için ayrılmış sürüşlerde en az 40 referans virajı, iki yön, en az %50 kapsama, doğru yön ve raporlanan virajların en az %95’inde en fazla 3° mutlak tepe hatası gerekir.
+Normal telefon uygulaması yeni sürüş sonu gidon raporlarında `handlebar-imu-v4` kullanır. Tamamlanmış raporlar kaydedildikleri yöntemle okunur. Tek pist turundaki gövde sensörü karşılaştırması, telefondan alınan şasi açısının doğruluğunu belirlemek için yetersizdir. Bunun için bağımsız, zaman eşlenmiş şasi referansıyla ayrılmış sürüşlerde saha doğrulaması gerekir. Hem düşük hızlı hem akıcı sınıfta en az 40 referans virajı, iki yön, en az %50 kapsama, doğru yön ve raporlanan virajların en az %95’inde en fazla 3° mutlak tepe hatası aranır. Parkta direksiyon hareketi sahte viraj üretmemelidir.
 
 ## Araştırma dayanağı
 

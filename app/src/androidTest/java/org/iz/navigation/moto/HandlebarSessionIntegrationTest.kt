@@ -85,7 +85,7 @@ class HandlebarSessionIntegrationTest {
             val bars = requireNotNull(report.handlebar)
             assertEquals(setOf("qa-body"), report.algorithmVersions)
             assertEquals(12.0, requireNotNull(report.leftDegrees), 0.0)
-            assertEquals(setOf(HandlebarLeanEstimator.VERSION), bars.algorithmVersions)
+            assertEquals(setOf(HandlebarImuEstimator.VERSION), bars.algorithmVersions)
             assertFalse(bars.pending)
             assertNull(bars.leftDegrees)
             assertNull(bars.rightDegrees)

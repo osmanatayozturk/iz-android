@@ -1,6 +1,7 @@
 package org.iz.navigation.lean
 
 import java.util.PriorityQueue
+import org.iz.navigation.lean.LeanGnssIssueCode.*
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan
@@ -32,11 +33,13 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 val item = pending.remove()
                 if (item is LeanGnssRecord && pending.peek()?.elapsedNanos == item.elapsedNanos) {
                     var unsafe = item.mock
+                    var count = 1L
                     while (pending.peek()?.elapsedNanos == item.elapsedNanos) {
                         val duplicate = pending.remove() as LeanGnssRecord
+                        count++
                         unsafe = unsafe || duplicate.mock || duplicate.provider != item.provider
                     }
-                    input.duplicateFix(item, unsafe)
+                    input.duplicateFix(item, unsafe, count)
                 } else input.accept(item)
             }
         }
@@ -121,10 +124,14 @@ internal class HandlebarImuEstimator : LeanEstimator {
                     lastFix = item
                     if (first == null) return
                     if (first.mock || item.mock || first.provider != item.provider) {
+                        report.gnss.pair(if (first.mock || item.mock) GNSS_MOCK_FIX else GNSS_SOURCE_CHANGED,
+                            item.elapsedNanos - first.elapsedNanos)
                         mark(first.elapsedNanos, item.elapsedNanos, Reject.MOTION_UNSUPPORTED)
                         return
                     }
                     if (item.elapsedNanos - first.elapsedNanos !in MIN_FIX_STEP..MAX_ANCHOR_STEP) {
+                        report.gnss.pair(if (item.elapsedNanos - first.elapsedNanos < MIN_FIX_STEP)
+                            GNSS_RATE_UNSUITABLE else GNSS_DATA_GAP, item.elapsedNanos - first.elapsedNanos)
                         mark(first.elapsedNanos, item.elapsedNanos, Reject.GPS_GAP)
                         return
                     }
@@ -137,7 +144,8 @@ internal class HandlebarImuEstimator : LeanEstimator {
             }
         }
 
-        fun duplicateFix(fix: LeanGnssRecord, unsafe: Boolean) {
+        fun duplicateFix(fix: LeanGnssRecord, unsafe: Boolean, count: Long) {
+            report.gnss.fix(GNSS_DUPLICATE_TIME, count)
             val previous = lastFix
             val veto = unsafe || previous?.mock == true || previous != null && previous.provider != fix.provider
             mark(previous?.elapsedNanos ?: (fix.elapsedNanos - 1), fix.elapsedNanos,
@@ -205,27 +213,43 @@ internal class HandlebarImuEstimator : LeanEstimator {
         }
 
         private fun anchor(a: LeanGnssRecord, b: LeanGnssRecord): Anchor {
-            if ((a.provider != "gps" && a.provider != "fused") ||
-                !usable(a) || !usable(b) || abs((b.utcMillis - a.utcMillis) - (b.elapsedNanos - a.elapsedNanos) / MS) > 80L)
+            val span = b.elapsedNanos - a.elapsedNanos
+            val issues = buildSet {
+                if (a.provider != "gps" && a.provider != "fused") add(GNSS_SOURCE_UNSUPPORTED)
+                addAll(fixIssues(a))
+                addAll(fixIssues(b))
+                if (abs((b.utcMillis - a.utcMillis) - span / MS) > 80L) add(CLOCK_DISCONTINUITY)
+            }
+            if (issues.isNotEmpty()) {
+                issues.forEach { report.gnss.pair(it, span) }
                 reject(Reject.GPS_GAP)
+            }
+            fun rejectPair(issue: LeanGnssIssueCode, reason: Reject): Nothing {
+                report.gnss.pair(issue, span)
+                reject(reason)
+            }
             val receiptA = a.singleFixReceivedElapsedNanos
             val receiptB = b.singleFixReceivedElapsedNanos
             if ((a.elapsedUncertaintyNanos == null || b.elapsedUncertaintyNanos == null) &&
                 receiptA != null && receiptB != null &&
-                abs((receiptA - a.elapsedNanos) - (receiptB - b.elapsedNanos)) > 60_000_000L) reject(Reject.GPS_GAP)
+                abs((receiptA - a.elapsedNanos) - (receiptB - b.elapsedNanos)) > 60_000_000L)
+                rejectPair(GNSS_RECEIPT_JITTER, Reject.GPS_GAP)
             val va = requireNotNull(a.speedMps)
             val vb = requireNotNull(b.speedMps)
             val dt = seconds(b.elapsedNanos - a.elapsedNanos)
-            if (va !in 6.0..55.0 || vb !in 6.0..55.0 || abs(vb - va) / dt > 1.25) reject(Reject.MOTION_UNSUPPORTED)
+            if (va < 6.0 || vb < 6.0) rejectPair(LOW_SPEED_UNSUPPORTED, Reject.MOTION_UNSUPPORTED)
+            if (va > 55.0 || vb > 55.0) rejectPair(GNSS_SPEED_OUT_OF_RANGE, Reject.MOTION_UNSUPPORTED)
+            if (abs(vb - va) / dt > 1.25) rejectPair(SPEED_TRANSIENT, Reject.MOTION_UNSUPPORTED)
             val heading = requireNotNull(a.bearingDegrees)
             val change = angleDifference(requireNotNull(b.bearingDegrees), heading)
             val yaw = Math.toRadians(change) / dt
             val speed = (va + vb) * .5
             val bank = atan(speed * yaw / LeanFrameCalibration.GRAVITY)
             val uncertainty = hypot(requireNotNull(a.bearingAccuracyDegrees), requireNotNull(b.bearingAccuracyDegrees))
-            if (abs(change) > 52 || abs(bank) > MAX_BANK ||
-                (abs(bank) >= MIN_CURVE && abs(change) < maxOf(3.0, 1.5 * uncertainty)) ||
-                !trackAgrees(a, b, speed * dt, heading, change)) reject(Reject.MOTION_UNSUPPORTED)
+            if (abs(change) > 52 || abs(bank) > MAX_BANK) rejectPair(MODEL_CHANNEL_UNAVAILABLE, Reject.MOTION_UNSUPPORTED)
+            if (abs(bank) >= MIN_CURVE && abs(change) < maxOf(3.0, 1.5 * uncertainty))
+                rejectPair(GNSS_COURSE_UNCERTAIN, Reject.MOTION_UNSUPPORTED)
+            if (!trackAgrees(a, b, speed * dt, heading, change)) rejectPair(GNSS_MOTION_DISAGREEMENT, Reject.MOTION_UNSUPPORTED)
             var steer = 0.0
             var previousTime: Long? = null
             val samples = samples(a.elapsedNanos, b.elapsedNanos, (vb - va) / dt)
@@ -239,14 +263,17 @@ internal class HandlebarImuEstimator : LeanEstimator {
             return Anchor(a, b, bank, yaw, clockAgrees(a, b))
         }
 
-        private fun usable(fix: LeanGnssRecord): Boolean {
+        private fun fixIssues(fix: LeanGnssRecord): Set<LeanGnssIssueCode> = buildSet {
             val expectedUtc = session.startedAtUtc + (fix.elapsedNanos - session.startedAtElapsedNanos) / MS
             val arrival = fix.singleFixReceivedElapsedNanos
-            return fix.utcMillis > 0 && abs(fix.utcMillis.toDouble() - expectedUtc) <= 150.0 &&
-                LeanGnssQuality.fixIssues(fix, LeanMount.HANDLEBAR).all { it == LeanGnssIssueCode.GNSS_TIME_UNCERTAINTY_MISSING } &&
-                LeanGnssQuality.movingHandlebarIssues(fix, 5.0, .75, 5.0).isEmpty() &&
-                (fix.elapsedUncertaintyNanos != null || arrival != null) &&
-                (arrival == null || arrival >= fix.elapsedNanos && arrival - fix.elapsedNanos <= 250_000_000L)
+            if (fix.utcMillis <= 0 || abs(fix.utcMillis.toDouble() - expectedUtc) > 150.0) add(CLOCK_DISCONTINUITY)
+            addAll(LeanGnssQuality.fixIssues(fix, LeanMount.HANDLEBAR))
+            if (arrival != null) {
+                remove(GNSS_TIME_UNCERTAINTY_MISSING)
+                if (arrival < fix.elapsedNanos) add(GNSS_RECEIPT_CLOCK)
+                else if (arrival - fix.elapsedNanos > 250_000_000L) add(GNSS_RECEIPT_STALE)
+            }
+            addAll(LeanGnssQuality.movingHandlebarIssues(fix, 5.0, .75, 5.0))
         }
 
         private fun reconstruct(first: LeanGnssRecord, last: LeanGnssRecord, beforeBank: Double, afterBank: Double,
@@ -364,6 +391,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
                         var utcTrusted: Boolean)
 
     private class Report(private val session: LeanInputSession) {
+        val gnss = LeanGnssIssueCounter()
         var cursor = session.startedAtElapsedNanos
             private set
         private var validNanos = 0L
@@ -453,7 +481,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
             val rejects = rejected.mapValues { (_, time) -> time / MS }.filterValues { it > 0 }.mapKeys { it.key.name }
             return LeanEstimate(VERSION, session.calibration.epoch, results.mapNotNull { it.leftDegrees }.maxOrNull(),
                 results.mapNotNull { it.rightDegrees }.maxOrNull(), validNanos / MS, duration(),
-                rejects.keys.toSet(), results.toList(), imuRejectMillis = rejects)
+                rejects.keys.toSet(), results.toList(), gnssDiagnostics = gnss.finish(), imuRejectMillis = rejects)
         }
 
         private fun duration(): Long {

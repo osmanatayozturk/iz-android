@@ -330,7 +330,7 @@ private fun LeanImuDominantRejections(rejectMillis: Map<String, Long>, reportTag
             "MOUNT_SHIFT" -> "Telefonun sabit montajıyla uyuşmayan hareket"
             "NO_ANCHOR" -> "Güvenilir yatış referansı bulunamadı"
             "ANCHORS_DISAGREE" -> "Yatış referansları uyuşmadı"
-            "GPS_GAP" -> "GPS ölçümlerinde kesinti"
+            "GPS_GAP" -> "GPS ölçüm aralığı veya kalitesi yetersiz"
             "MOTION_UNSUPPORTED" -> "Sürüş hareketi yatış tahminine uygun değildi"
             else -> null
         }

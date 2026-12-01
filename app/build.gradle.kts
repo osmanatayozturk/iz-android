@@ -34,7 +34,7 @@ android {
     compileSdk = 36
     testBuildType = providers.gradleProperty("izTestBuildType").orElse("debug").get()
     defaultConfig {
-        buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "false")
+        buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "true")
         applicationId = "org.iz.navigation"
         minSdk = 29
         targetSdk = 36
@@ -52,7 +52,6 @@ android {
             if (providers.gradleProperty("izHandlebarImuQa").orNull == "true") {
                 applicationIdSuffix = ".qagidonimu20261201"
                 manifestPlaceholders["appAuthRedirectScheme"] = "org.iz.navigation.qagidonimu20261201"
-                buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "true")
             }
         }
         // Device-only verification package; never replaces or reads the user's Play installation.

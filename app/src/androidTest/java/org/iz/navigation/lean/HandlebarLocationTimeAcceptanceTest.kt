@@ -72,17 +72,18 @@ class HandlebarLocationTimeAcceptanceTest {
                         val (token, decoded) = persist(db, store, rows)
                         val report = finishReport(db, store, token)
                         assertEquals(1, report.curves.size)
-                        assertEquals(estimated, report.curves.single().timingEstimated)
-                        assertEquals(estimated, "HANDLEBAR_TIMING_ESTIMATED" in report.partialReasons)
+                        assertEquals(HandlebarImuEstimator.VERSION, report.algorithmVersions.single())
+                        assertEquals(LeanImuSource.GNSS_CORRECTED, report.curves.single().imuSource)
                         assertEquals(12_000L, report.observedMillis)
                         assertTrue("The whole supported arc is observed", report.validMillis >= 11_000L)
                         val peak = if (direction < 0) report.leftDegrees else report.rightDegrees
                         assertEquals(20.0, requireNotNull(peak), 0.0)
                         assertNull(if (direction < 0) report.rightDegrees else report.leftDegrees)
-                        assertTrue(report.sessionDetails.single().gnssDiagnostics?.issues.orEmpty().isEmpty())
+                        assertTrue(requireNotNull(report.sessionDetails.single().gnssDiagnostics).issues.isEmpty())
                         if (estimated) {
                             assertNull("Live display must require reported time quality", live(decoded))
-                            assertEquals("handlebar-gnss-imu-v2", report.algorithmVersions.single())
+                            assertNull(report.curves.single().latitude)
+                            assertNull(report.curves.single().startUtcMillis)
                         } else {
                             assertEquals(direction * 20.158, requireNotNull(live(decoded)), .03)
                         }
@@ -99,8 +100,8 @@ class HandlebarLocationTimeAcceptanceTest {
                 val validReceipt = 30_000_000L
                 val cases = listOf(
                     Reject(null, null, LeanGnssIssueCode.GNSS_TIME_UNCERTAINTY_MISSING),
-                    Reject(null, 250_000_001L, LeanGnssIssueCode.GNSS_TIME_UNCERTAINTY_MISSING),
-                    Reject(null, validReceipt, LeanGnssIssueCode.GNSS_TIME_UNCERTAINTY_MISSING) {
+                    Reject(null, 250_000_001L, LeanGnssIssueCode.GNSS_RECEIPT_STALE),
+                    Reject(null, validReceipt, LeanGnssIssueCode.GNSS_SOURCE_CHANGED) {
                         if ((time - SIMULATED_UTC) / 1_000L % 2L == 1L) provider = "network"
                     },
                     Reject(100_000_001.0, validReceipt, LeanGnssIssueCode.GNSS_TIME_UNCERTAINTY_OUT_OF_RANGE),
