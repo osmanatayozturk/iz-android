@@ -228,7 +228,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 !trackAgrees(a, b, speed * dt, heading, change)) reject(Reject.MOTION_UNSUPPORTED)
             var steer = 0.0
             var previousTime: Long? = null
-            val samples = equilibriumSamples(samples(a.elapsedNanos, b.elapsedNanos), (vb - va) / dt)
+            val samples = samples(a.elapsedNanos, b.elapsedNanos, (vb - va) / dt)
             for (sample in samples) {
                 val motion = motion(frame, sample, bank, speed, yaw)
                 if (abs(motion.rollRate) > .18) reject(Reject.NO_ANCHOR)
@@ -271,8 +271,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 if (abs(vb - va) / seconds(until - from) > 1.25) reject(Reject.MOTION_UNSUPPORTED)
                 if (abs(beforeBank - afterBank) > MAX_ANCHOR_DELTA ||
                     (yaw == null && beforeBank * afterBank <= 0.0)) reject(Reject.ANCHORS_DISAGREE)
-                val rows = samples(from, until)
-                val samples = if (yaw == null) rows else equilibriumSamples(rows, (vb - va) / seconds(until - from))
+                val samples = samples(from, until, if (yaw == null) null else (vb - va) / seconds(until - from))
                 val forward = integrate(samples, frame, from, until, va, vb, beforeBank, yaw, backwards = false)
                 val backward = integrate(samples, frame, from, until, va, vb, afterBank, yaw, backwards = true)
                 val points = samples.mapIndexed { index, sample ->
@@ -303,32 +302,43 @@ internal class HandlebarImuEstimator : LeanEstimator {
         // Course change and speed change describe the whole interval between fixes.
         // Compare balance against the IMU mean over that interval. Retain each
         // angular rate for steering separation and bidirectional roll integration.
-        private fun equilibriumSamples(rows: List<Sample>, longitudinal: Double): List<Sample> {
+        private fun equilibriumSamples(rows: List<Sample>, forces: List<LeanImuRecord>, longitudinal: Double): List<Sample> {
             var forceIntegral = LeanVector(0.0, 0.0, 0.0)
+            for (i in 1 until forces.size) {
+                val a = forces[i - 1]
+                val b = forces[i]
+                forceIntegral += (a.vector() + b.vector()) * (.5 * seconds(b.elapsedNanos - a.elapsedNanos))
+            }
+            val mean = forceIntegral * (1.0 / seconds(forces.last().elapsedNanos - forces.first().elapsedNanos))
+            for (row in forces) {
+                val force = row.vector()
+                if (force.norm() !in 8.2..17.0 || (force - mean).norm() > 3.5)
+                    reject(Reject.MOTION_UNSUPPORTED)
+            }
             var transverseIntegral = 0.0
             for (i in 1 until rows.size) {
                 val a = rows[i - 1]
                 val b = rows[i]
                 val halfStep = seconds(b.time - a.time) * .5
-                forceIntegral += (a.force + b.force) * halfStep
                 transverseIntegral += (a.gyro + b.gyro).dot(frame.right) * halfStep
             }
             val duration = seconds(rows.last().time - rows.first().time)
-            val mean = forceIntegral * (1.0 / duration)
             val transverse = transverseIntegral / duration
             val balanced = mean - frame.forward * longitudinal
             return rows.map { sample ->
-                if (sample.force.norm() !in 8.2..17.0 || (sample.force - mean).norm() > 3.5)
+                // A large opposing pair of pitch impulses must not pass just
+                // because their mean cancels (same gyro excursion veto as v2).
+                if (abs(sample.gyro.dot(frame.right) - transverse) > .35)
                     reject(Reject.MOTION_UNSUPPORTED)
                 sample.copy(force = balanced, intervalTransverse = transverse)
             }
         }
 
-        private fun samples(from: Long, until: Long): List<Sample> {
+        private fun samples(from: Long, until: Long, longitudinal: Double?): List<Sample> {
             val rotations = sensorRows(gyro, from, until, Reject.GYRO_GAP, 16.0)
             val forces = sensorRows(accel, from, until, Reject.ACCEL_GAP, 40.0)
             var index = 0
-            return rotations.map { row ->
+            val rows = rotations.map { row ->
                 val time = row.elapsedNanos
                 while (index < forces.lastIndex &&
                     abs(forces[index + 1].elapsedNanos - time) < abs(forces[index].elapsedNanos - time)) index++
@@ -336,6 +346,7 @@ internal class HandlebarImuEstimator : LeanEstimator {
                 if (abs(acceleration.elapsedNanos - time) > MAX_IMU_STEP) reject(Reject.ACCEL_GAP)
                 Sample(time, row.vector() - frame.bias, acceleration.vector())
             }
+            return if (longitudinal == null) rows else equilibriumSamples(rows, forces, longitudinal)
         }
     }
 
