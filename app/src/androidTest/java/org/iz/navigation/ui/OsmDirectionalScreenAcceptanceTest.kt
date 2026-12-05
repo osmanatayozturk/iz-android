@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.iz.navigation.MainActivity
+import org.iz.navigation.BuildConfig
 import org.iz.navigation.data.DiaryRepository
 import org.iz.navigation.data.Journey
 import org.iz.navigation.data.TrackPoint
@@ -37,6 +38,9 @@ import org.iz.navigation.integration.osm.OSM_GPX_WRITE_SCOPE
 import org.iz.navigation.integration.osm.OsmAuthUiState
 import org.iz.navigation.integration.osm.OsmGpxController
 import org.iz.navigation.integration.osm.OsmGpxFileReceipts
+import org.iz.navigation.integration.osm.OsmGpxReceipt
+import org.iz.navigation.integration.osm.OsmGpxReceiptKey
+import org.iz.navigation.integration.osm.OsmGpxReceiptStatus
 import org.iz.navigation.integration.osm.OsmGpxGateway
 import org.iz.navigation.integration.osm.OsmGpxHistoryEntry
 import org.iz.navigation.integration.osm.OsmGpxHistoryGateway
@@ -57,6 +61,116 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class OsmDirectionalScreenAcceptanceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun unmatchedLegacyReceiptAllowsOnlyNewGeometryAfterExplicitConsent() {
+        val context = requireReceiptQa()
+        val remote = ride("receipt-remote", 50)
+        val covered = ride("receipt-covered", 51)
+        val partial = ride("receipt-detour", 52, detour = true)
+        val separate = ride("receipt-separate", 53, latitudeOffset = .25)
+        val old = ride("receipt-unlisted", 49, latitudeOffset = .50)
+        val session = fixtureSession(375_051_001L, "QA receipt account")
+        val api = FixtureOsm(session)
+        api.remote(701L, "synthetic-existing.gpx", remote.prepared)
+        val receipts = OsmGpxFileReceipts(context.noBackupFilesDir)
+        val legacy = OsmGpxReceipt(session.userId, OsmGpxReceiptKey.of(old.prepared),
+            OsmGpxReceiptStatus.RECEIVED, 799L, "synthetic-legacy", old.journey.startedAt)
+        receipts.write(legacy)
+
+        withSamples(listOf(covered, partial, separate), api, context) {
+            openGpsScreen()
+            compose.onNodeWithTag("osm-gps-page-history").performClick()
+            waitForTag("osm-gps-history-list")
+            compose.onNodeWithTag("osm-gps-history-701").assertIsDisplayed()
+            assertTrue(api.sent.isEmpty())
+            compose.onNodeWithTag("osm-gps-page-available").performClick()
+            waitForTag("osm-gps-list")
+            val list = compose.onNodeWithTag("osm-gps-list")
+            assertTrue("The fully covered route must be absent from the entire list",
+                runCatching { list.performScrollToNode(hasTestTag("osm-gps-journey-${covered.journey.id}")) }
+                    .exceptionOrNull() is AssertionError)
+
+            list.performScrollToNode(hasTestTag("osm-gps-journey-${partial.journey.id}"))
+            compose.onNodeWithTag("osm-gps-journey-${partial.journey.id}").assertIsOff().performClick()
+            awaitReview().performClick()
+            waitForTag("osm-gps-preview-${partial.journey.id}")
+            val partialHash = previewHash(partial)
+            assertNotEquals(partial.prepared.sha256, partialHash)
+            compose.onNodeWithTag("osm-gps-consent-cancel").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("osm-gps-consent").assertDoesNotExist()
+            assertTrue("Cancel must dispatch nothing", api.sent.isEmpty())
+
+            list.performScrollToNode(hasTestTag("osm-gps-journey-${partial.journey.id}"))
+            val detourRow = compose.onNodeWithTag("osm-gps-journey-${partial.journey.id}")
+            if (detourRow.fetchSemanticsNode().config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ToggleableState)
+                != androidx.compose.ui.state.ToggleableState.On) detourRow.performClick()
+            list.performScrollToNode(hasTestTag("osm-gps-journey-${separate.journey.id}"))
+            compose.onNodeWithTag("osm-gps-journey-${separate.journey.id}").assertIsOff().performClick()
+            awaitReview().performClick()
+            waitForTag("osm-gps-preview-${partial.journey.id}")
+            assertEquals(partialHash, previewHash(partial))
+            compose.onNodeWithTag("osm-gps-preview-next").performScrollTo().performClick()
+            waitForTag("osm-gps-preview-${separate.journey.id}")
+            val individual = separate.prepared
+            compose.onNodeWithTag("osm-gps-preview-${separate.journey.id}")
+                .assert(SemanticsMatcher.expectValue(OsmGpsPreparedSha256, individual.sha256))
+                .assert(SemanticsMatcher.expectValue(OsmGpsPreparedPointCount, individual.pointCount))
+            assertTrue("Opening previews must dispatch nothing", api.sent.isEmpty())
+            compose.onNodeWithTag("osm-gps-consent-confirm").assertIsDisplayed().performClick()
+            compose.waitUntil(20_000L) {
+                val complete = hasTestTag("osm-gps-batch-status") and hasText("2 iz gönderildi", substring = true)
+                compose.onAllNodes(complete).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals("Exactly one fake POST for each explicitly approved trace", 2, api.sent.size)
+            val byJourney = api.sent.associate { (trace, visibility) ->
+                assertEquals(OsmGpxVisibility.TRACKABLE, visibility)
+                trace.journeyId to trace
+            }
+            assertEquals(setOf(partial.journey.id, separate.journey.id), byJourney.keys)
+            val postedDetour = requireNotNull(byJourney[partial.journey.id])
+            assertEquals(partialHash, postedDetour.sha256)
+            val publishedTimes = postedDetour.segments.flatten().map { it.recordedAt }.toSet()
+            assertTrue(partial.points[65].recordedAt in publishedTimes)
+            assertFalse(partial.points[40].recordedAt in publishedTimes)
+            assertFalse(partial.points[90].recordedAt in publishedTimes)
+            assertTrue(postedDetour.pointCount in 1 until partial.prepared.pointCount)
+            assertEquals(individual.gpxXml, requireNotNull(byJourney[separate.journey.id]).gpxXml)
+            assertEquals(legacy, receipts.read(session.userId, legacy.key))
+            assertTrue(api.changed.isEmpty())
+        }
+    }
+
+    @Test fun failedHistoryAndAnAccountSwitchBothPreventFakePost() {
+        val context = requireReceiptQa()
+        val remote = ride("receipt-guard-remote", 60)
+        val separate = ride("receipt-guard-separate", 61, latitudeOffset = .25)
+        val api = FixtureOsm(fixtureSession(375_051_002L, "QA before switch"))
+        api.remote(702L, "synthetic-guard.gpx", remote.prepared)
+        api.failData = 702L
+        withSamples(listOf(separate), api, context) {
+            openGpsScreen()
+            waitForTag("osm-gps-coverage-issue")
+            compose.onNodeWithTag("osm-gps-journey-${separate.journey.id}").assertDoesNotExist()
+            compose.onNodeWithTag("osm-gps-consent-confirm").assertDoesNotExist()
+            assertTrue(api.sent.isEmpty())
+            api.failData = null
+            compose.onNodeWithTag("osm-gps-refresh").assertIsEnabled().performClick()
+            waitForTag("osm-gps-journey-${separate.journey.id}")
+            compose.onNodeWithTag("osm-gps-journey-${separate.journey.id}").performClick()
+            awaitReview().performClick()
+            waitForTag("osm-gps-consent-confirm")
+            compose.runOnIdle { api.switchAccount(fixtureSession(375_051_003L, "QA after switch", generation = 2)) }
+            compose.waitUntil(12_000L) {
+                compose.onAllNodesWithTag("osm-gps-consent-confirm").fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodesWithText("QA after switch").fetchSemanticsNodes().isNotEmpty()
+            }
+            waitForTag("osm-gps-journey-${separate.journey.id}")
+            compose.onNodeWithTag("osm-gps-journey-${separate.journey.id}").assertIsOff()
+            compose.onNodeWithTag("osm-gps-review").assertIsNotEnabled()
+            assertTrue(api.sent.isEmpty())
+            assertTrue(api.changed.isEmpty())
+        }
+    }
 
     @Test fun candidatesHideTenSameDirectionRidesAndPostThePreviewedReverseOnly() {
         val base = ride("remote-source", 0)
@@ -389,10 +503,14 @@ class OsmDirectionalScreenAcceptanceTest {
 
     private fun openGps(api: FixtureOsm) {
         val readsBefore = api.listReads.get()
+        openGpsScreen()
+        awaitFirstHistory(api, readsBefore)
+    }
+
+    private fun openGpsScreen() {
         openHub()
         compose.onNodeWithTag("osm-contribution-gps").performScrollTo().performClick()
         compose.onNodeWithTag("osm-gps-screen").assertIsDisplayed()
-        awaitFirstHistory(api, readsBefore)
     }
 
     private fun awaitFirstHistory(api: FixtureOsm, readsBefore: Int) {
@@ -420,8 +538,12 @@ class OsmDirectionalScreenAcceptanceTest {
         }
     }
 
-    private fun withSamples(samples: List<FixtureRide>, api: FixtureOsm, use: () -> Unit) {
-        val context = requireDirectionalQa()
+    private fun withSamples(
+        samples: List<FixtureRide>,
+        api: FixtureOsm,
+        context: Context = requireDirectionalQa(),
+        use: () -> Unit,
+    ) {
         val diary = DiaryRepository(context)
         val installation = OsmGpxController.installForTesting(context, api.auth, api.sessions, api.upload,
             requestPermission = { error("Synthetic fixture must not open OAuth") }, historyGateway = api)
@@ -441,6 +563,17 @@ class OsmDirectionalScreenAcceptanceTest {
             }
         }
     }
+}
+
+private fun requireReceiptQa(): Context {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    assertTrue(BuildConfig.DEBUG)
+    assertEquals("org.iz.navigation.qaosmmakbuz20261205", context.packageName)
+    @Suppress("DEPRECATION")
+    val permissions = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+        .requestedPermissions.orEmpty()
+    assertTrue(Manifest.permission.INTERNET !in permissions)
+    return context
 }
 
 private class FixtureListRequest {
@@ -464,13 +597,15 @@ private data class FixtureRide(val journey: Journey, val points: List<TrackPoint
     val prepared get() = (prepareOsmGpxTrace(journey, points) as OsmGpxPreparation.Ready).trace
 }
 
-private fun ride(id: String, order: Int, reverse: Boolean = false, detour: Boolean = false): FixtureRide {
+private fun ride(
+    id: String, order: Int, reverse: Boolean = false, detour: Boolean = false, latitudeOffset: Double = 0.0,
+): FixtureRide {
     val at = 1_740_000_000_000L + order * 3_600_000L
     val journey = Journey(id = "qa-direction-$id", title = "QA $id", startedAt = at, endedAt = at + 600_000L)
     val points = (0..130).map { i ->
         val index = if (reverse) 130 - i else i
         val delta = if (detour && index in 50..80) (.003 - kotlin.math.abs(index - 65) * .0002) else 0.0
-        TrackPoint(id = "${journey.id}-$i", journeyId = journey.id, latitude = .03 + delta,
+        TrackPoint(id = "${journey.id}-$i", journeyId = journey.id, latitude = .03 + latitudeOffset + delta,
             longitude = -.35 + index * .00027, recordedAt = at + i * 4_000L, accuracy = 3f, speed = 10f)
     }
     return FixtureRide(journey, points)

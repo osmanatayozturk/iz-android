@@ -266,7 +266,6 @@ class OsmGpxController internal constructor(
             val issue = when {
                 error.message == "pending-trace" -> "OSM bir izi henüz işliyor."
                 error.message == "unresolved-receipt" -> "Önceki gönderinin içeriği OSM geçmişinde henüz doğrulanamadı."
-                error.message == "missing-legacy-receipt" -> "Eski gönderim kaydı, bu hesaptaki bir izle eşleştirilemedi. Yüklenenler bölümünde OSM geçmişini kontrol et."
                 error.message == "missing-verified-geometry" -> "Önceki gönderimin iz dosyası doğrulanamadı. OSM geçmişini yeniden kontrol et."
                 error.message == "geometry-space" -> "İz geçmişini doğrulamak için cihazda yeterli boş alan yok."
                 error.message == "geometry-quota" -> "Bu hesabın iz geometrisi cihazdaki OSM önbellek kotasına sığmıyor."
@@ -586,7 +585,7 @@ class OsmGpxController internal constructor(
             requestReadPermission: (Activity) -> Unit = requestPermission,
         ): AutoCloseable = synchronized(this) {
             check(BuildConfig.DEBUG && context.applicationContext.packageName in
-                setOf("org.iz.navigation.osmgpxqa", "org.iz.navigation.qaosmyon20261127"))
+                setOf("org.iz.navigation.osmgpxqa", "org.iz.navigation.qaosmyon20261127", "org.iz.navigation.qaosmmakbuz20261205"))
             check(testing == null)
             val override = OsmGpxController(
                 { sessions.value.takeUnless { authState.value.busy } }, gateway,

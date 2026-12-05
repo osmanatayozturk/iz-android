@@ -296,24 +296,51 @@ class OsmGpxControllerTest {
         assertEquals(before.copy(accountId = 43), files.read(43, key))
     }
 
-    @Test fun missingLegacyIdNeedsOneExactFileFromTheSameAccount() = runBlocking {
+    @Test fun oldReceiptDoesNotReserveAnAbsentTraceWhenTheOwnerConfirmsSendingAgain() = runBlocking {
+        val key = OsmGpxReceiptKey.of(first)
+        val old = OsmGpxReceipt(42, key, OsmGpxReceiptStatus.RECEIVED, 80L, "old-id", 10)
+        files.write(old)
+        remote.add(42, 81L, first.fileName, second)
+        val sent = mutableListOf<String>()
+        val controller = controller { trace ->
+            sent += trace.sha256
+            OsmGpxUploadResult.Received(82L)
+        }
+        val ready = controller.history.value as OsmGpxHistoryState.Ready
+        assertTrue(ready.issue, ready.coverageReady)
+        assertEquals(old, files.read(42, key))
+        assertNull(controller.prepare(second))
+        val confirmation = requireNotNull(controller.prepare(first))
+        assertTrue(sent.isEmpty())
+        assertEquals(OsmGpxVisibility.TRACKABLE, confirmation.visibility)
+        assertEquals(OsmGpxStop.COMPLETE, controller.upload(confirmation, { true }).stop)
+        assertEquals(listOf(first.sha256), sent)
+        assertEquals(82L, files.read(42, key)?.traceId)
+    }
+
+    @Test fun completeHistoryFiltersPublishedGeometryAndRepairsOnlyUniqueLegacyMatches() = runBlocking {
         val key = OsmGpxReceiptKey.of(first)
         val receipt = OsmGpxReceipt(42, key, OsmGpxReceiptStatus.RECEIVED, 80L, "old-id", 10)
         files.write(receipt)
         files.write(receipt.copy(accountId = 43))
         remote.add(42, 81L, first.fileName, second)
         remote.add(43, 82L, first.fileName, first)
-        val controller = controller { error("An unresolved legacy receipt must never POST") }
-        val blocked = controller.history.value as OsmGpxHistoryState.Ready
-        assertEquals(listOf(81L), blocked.entries.map { it.id })
-        assertFalse(blocked.coverageReady)
-        assertTrue(blocked.issue.orEmpty().contains("Eski gönderim"))
-        assertNull(controller.preparePlan(listOf(first.journeyId)))
+        val controller = controller { error("Reconciling history must never POST") }
+        val ready = controller.history.value as OsmGpxHistoryState.Ready
+        assertEquals(listOf(81L), ready.entries.map { it.id })
+        assertTrue(ready.coverageReady)
+        assertNotNull(controller.prepare(first))
+        assertNull(controller.prepare(second))
         assertEquals(receipt, files.read(42, key))
         remote.add(42, 83L, "renamed.gpx", first)
         remote.add(42, 84L, "duplicate.gpx", first)
         controller.refreshHistory()
-        assertFalse((controller.history.value as OsmGpxHistoryState.Ready).coverageReady)
+        assertTrue((controller.history.value as OsmGpxHistoryState.Ready).coverageReady)
+        assertNull(controller.prepare(first))
+        assertNull(controller.prepare(second))
+        assertNotNull(controller.prepare(third))
+        assertEquals(receipt, files.read(42, key))
+        assertFalse(files.inventory(42).single().verified)
         remote.remove(84L)
         controller.refreshHistory()
         assertTrue((controller.history.value as OsmGpxHistoryState.Ready).coverageReady)

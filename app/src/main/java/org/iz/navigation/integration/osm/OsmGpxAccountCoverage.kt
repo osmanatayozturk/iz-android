@@ -99,12 +99,12 @@ internal class OsmGpxCoverageLoader(
         matches.keys.removeAll(ambiguous)
         phase(OsmHistoryPhase.RECEIPTS)
         val unknowns = records.filter { it.status == OsmGpxReceiptStatus.UNKNOWN }
-        check(missingLegacyIds.all { it.sha256 in matches }) { "missing-legacy-receipt" }
         check(unknowns.all { it.sha256 in matches }) { "unresolved-receipt" }
         check(current())
         for (record in unknowns + missingLegacyIds) {
+            val matchedId = matches[record.sha256] ?: continue
             check(current())
-            store.verifyRemoteReceipt(session.userId, record, matches.getValue(record.sha256))
+            store.verifyRemoteReceipt(session.userId, record, matchedId)
         }
         phase(OsmHistoryPhase.CACHE)
         store.coverageCache.prune(session.userId, ids, current)
