@@ -131,8 +131,9 @@ class OsmDirectionalScreenAcceptanceTest {
             assertEquals(partialHash, postedDetour.sha256)
             val publishedTimes = postedDetour.segments.flatten().map { it.recordedAt }.toSet()
             assertTrue(partial.points[65].recordedAt in publishedTimes)
-            assertFalse(partial.points[40].recordedAt in publishedTimes)
-            assertFalse(partial.points[90].recordedAt in publishedTimes)
+            val detourAndTransitions = partial.points[45].recordedAt..partial.points[85].recordedAt
+            assertTrue("Both already-covered straight approaches must be removed",
+                publishedTimes.all { it in detourAndTransitions })
             assertTrue(postedDetour.pointCount in 1 until partial.prepared.pointCount)
             assertEquals(individual.gpxXml, requireNotNull(byJourney[separate.journey.id]).gpxXml)
             assertEquals(legacy, receipts.read(session.userId, legacy.key))
