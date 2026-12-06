@@ -47,22 +47,6 @@ class OsmPlaces(context: Context) {
         readBudget = { OsmReadBudget.fromJson(preferences.getString("overpass_budget", null)) },
         writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
         execute = { client.newCall(it).execute() },
-        readReverse = { request, read ->
-            kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-                val call = client.newCall(request)
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : okhttp3.Callback {
-                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                        continuation.resumeWith(Result.failure(e))
-                    }
-                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                        response.use {
-                            if (continuation.isActive) continuation.resumeWith(runCatching { read(it) })
-                        }
-                    }
-                })
-            }
-        },
     )
 
     private val outlineRead = OverpassRead(
@@ -85,6 +69,22 @@ class OsmPlaces(context: Context) {
         readLong = { preferences.getLong(it, 0) },
         writeLong = { key, value -> preferences.edit().putLong(key, value).commit() },
         execute = { client.newCall(it).execute() },
+        readReverse = { request, read ->
+            kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                        continuation.resumeWith(Result.failure(e))
+                    }
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        response.use {
+                            if (continuation.isActive) continuation.resumeWith(runCatching { read(it) })
+                        }
+                    }
+                })
+            }
+        },
     )
 
     private val partialNameSearch = PartialNameOverpassSearch(
