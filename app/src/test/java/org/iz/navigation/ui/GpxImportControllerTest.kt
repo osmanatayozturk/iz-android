@@ -48,6 +48,31 @@ class GpxImportControllerTest {
         assertEquals(next, controller.state.value.track)
         assertFalse(controller.state.value.loading)
     }
+    @Test fun leavingThePreviewCancelsTheReadButRetainsTheLastTrack() = runTest {
+        val controller = GpxImportController(backgroundScope)
+        val previous = track("Önceki")
+        controller.show(previous)
+        val release = CompletableDeferred<Unit>()
+        var stillCurrent = true
+        controller.read(stillCurrent = { stillCurrent }) {
+            withContext(NonCancellable) { release.await(); track("Geç kalan") }
+        }
+        runCurrent()
+        stillCurrent = false
+        controller.cancelRead()
+        assertEquals(previous, controller.state.value.track)
+        assertFalse(controller.state.value.loading)
+
+        val replacement = track("Yeni")
+        controller.read { replacement }
+        runCurrent()
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(replacement, controller.state.value.track)
+        assertFalse(controller.state.value.loading)
+        assertNull(controller.state.value.message)
+    }
+
     @Test fun providerErrorDoesNotExposeUriAndPreservesExistingPreview() = runTest {
         val controller = GpxImportController(backgroundScope)
         val old = track("Önceki"); controller.show(old)

@@ -124,8 +124,9 @@ class NearbyDiagnosticsTest {
         assertEquals(NearbyCode.ND_SERVICE_ERROR, code("""{"remark":"$secret"}""").code)
         assertEquals(NearbyCode.ND_OBJECT_LIMIT, code("""{"elements":[${List(2001) { "{}" }.joinToString()}]}""").code)
         assertEquals(NearbyCode.ND_RESPONSE_LIMIT, code(" ".repeat(512_001)).code)
-        // Existing successful-empty and invalid-coordinate filtering policies stay intact.
-        assertTrue(parseOverpassMapCandidates("{}").isEmpty())
+        assertEquals(NearbyCode.ND_INVALID_RESPONSE, code("{}").code)
+        assertEquals(NearbyCode.ND_INVALID_RESPONSE, code("""{"elements":null}""").code)
+        assertTrue(parseOverpassMapCandidates("""{"elements":[]}""").isEmpty())
         assertTrue(parseOverpassMapCandidates("""{"elements":[{"type":"node","id":1,"tags":{"shop":"bakery"}}]}""").isEmpty())
     }
 

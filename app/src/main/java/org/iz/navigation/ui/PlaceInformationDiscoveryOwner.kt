@@ -89,9 +89,18 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
                 if (single != null) onSelect(single.place)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (accepts(token, expected)) state = state.copy(busy = false, retryable = true,
-                    diagnostic = NearbyProbe().failure(failure).diagnostic(nowMillis() - started),
-                    message = "Yakındaki yerler alınamadı. Bağlantını kontrol edip yeniden dene.")
+                if (accepts(token, expected)) {
+                    val diagnostic = NearbyProbe().failure(failure).diagnostic(nowMillis() - started)
+                    state = state.copy(busy = false, retryable = true, diagnostic = diagnostic,
+                        message = when (diagnostic.code) {
+                            NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
+                            NearbyCode.ND_HTTP_REJECTED -> "Harita servisi yer sorgusunu kabul etmedi."
+                            NearbyCode.ND_SERVICE_WAIT -> "Harita servisi yeni bir sorgudan önce beklemeni istiyor."
+                            NearbyCode.ND_LOCAL_LIMIT -> "Harita sorgularının kullanım sınırına ulaşıldı."
+                            NearbyCode.ND_INVALID_RESPONSE, NearbyCode.ND_MISSING_RESPONSE -> "Harita servisinin yanıtı okunamadı."
+                            else -> "Yakındaki yerler alınamadı. Nedeni için teknik ayrıntıya bakabilirsin."
+                        })
+                }
             } finally {
                 if (generation == token) { state = state.copy(busy = false); job = null }
             }

@@ -24,16 +24,22 @@ internal class DirectionsPlaceSearch(
         val box = origin?.let(DirectionsViewbox::around)
         return withContext(Dispatchers.IO) {
             val places = nominatim.searchForDirections(normalized, box) {
-                if (box == null) emptyList() else nearby.search(normalized, box, origin)
+                if (box == null) emptyList() else nearby.search(normalized, box)
             }
             coroutineContext.ensureActive()
-            rankDirectionsPlaces(places, origin)
+            rankDirectionsPlaces(places, origin).take(20)
         }
     }
 }
 
 internal class DirectionsViewbox private constructor(val value: String) {
-    val overpassValue: String get() = value.split(',').let { (west, north, east, south) -> "$south,$west,$north,$east" }
+    private val bounds = value.split(',')
+    val overpassValue: String = bounds.let { (west, north, east, south) -> "$south,$west,$north,$east" }
+    private val longitude = bounds[0].toDouble()..bounds[2].toDouble()
+    private val latitude = bounds[3].toDouble()..bounds[1].toDouble()
+
+    fun contains(place: SelectedOsmPlace) = place.latitude in latitude && place.longitude in longitude
+
     companion object {
         fun around(origin: WeatherCoordinate): DirectionsViewbox? {
             // Round the center before expanding it. Use integer hundredths for the boundary checks.

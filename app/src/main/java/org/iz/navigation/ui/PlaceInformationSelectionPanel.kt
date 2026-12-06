@@ -18,6 +18,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,7 +82,8 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                     if (state.busy) item { Column(Modifier.padding(12.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth()); Text("OSM yerleri aranıyor…")
                     } }
-                    state.message?.let { message -> item { Text(message, Modifier.padding(12.dp),
+                    state.message?.let { message -> item { Text(message, Modifier.padding(12.dp)
+                        .testTag("place-info-discovery-status").semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodySmall) } }
                     if (state.outlineBusy) item("outline-loading") { Column(Modifier.padding(12.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth().testTag("place-info-outline-loading")); Text("Seçili alanın sınırı alınıyor…")
@@ -111,7 +114,7 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                     }
                     if (state.hitRefs.isNotEmpty()) item { TextButton(onShowAll, Modifier.heightIn(min = 48.dp)) { Text("Tüm adayları göster") } }
                     if (state.retryable) item { TextButton(onRetry, Modifier.heightIn(min = 48.dp)
-                        .testTag("place-info-discovery-retry")) { Text("Yeniden dene") } }
+                        .testTag("place-info-discovery-retry")) { Text("Aynı noktada yeniden dene") } }
                     state.diagnostic?.let { diagnostic -> item("nearby-diagnostics") {
                         NearbyDiagnosticDetails(diagnostic, diagnosticExpanded) { diagnosticExpanded = !diagnosticExpanded }
                     } }

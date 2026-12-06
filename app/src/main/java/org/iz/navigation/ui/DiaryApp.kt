@@ -155,6 +155,7 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
     var osmSelection by rememberUiEntryState<SelectedOsmPlace?>(history) { null }
     var informationSelection by rememberSaveable(stateSaver = PlaceInformationSelectionSaver) { mutableStateOf<SelectedOsmPlace?>(null) }
     var informationOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var informationDirectionsKey by rememberSaveable { mutableStateOf<String?>(null) }
     val informationScroll = key(informationSelection?.osmRef, informationOwner) { rememberScrollState() }
     val photoTargetState = rememberUiEntryState<PhotoTarget?>(history) { null }
     var photoTarget by photoTargetState
@@ -206,9 +207,13 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
     val shortcutScope = rememberCoroutineScope()
     var shortcutError by remember(uiEntry.key) { mutableStateOf<String?>(null) }
     var shortcutLocation by remember(uiEntry.key) { mutableStateOf<Job?>(null) }
-    val gpxOwnerKey = entries.lastOrNull { it.page == UiPage.GPX }?.key ?: "map"
+    // The menu's unsaved preview belongs to the map session. Explicit library entries keep their own preview.
+    val gpxOwnerKey = entries.lastOrNull { it.page == UiPage.GPX }?.takeIf { it.entityId != null }?.key ?: entries.first().key
     val gpxImports = featureOwners.get("gpx", gpxOwnerKey, GpxImportViewModel::class.java, featureFactory)
     val importedGpx by gpxImports.state.collectAsStateWithLifecycle()
+    if (uiEntry.page == UiPage.GPX) DisposableEffect(gpxImports, uiEntry.key) {
+        onDispose(gpxImports::cancelRead)
+    }
     val application = context.applicationContext as org.iz.navigation.IzApplication
     val navigation = application.navigation
     val garageStart = remember(application) { PhoneGarageStart(application) }
@@ -277,7 +282,7 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
         if (history.current.page == UiPage.GPX && track == null) return
         gpxPermissionGate.cancel(); gpxPermissionPending = false
         val entry = history.push(UiPage.GPX, track?.id)
-        featureOwners.get("gpx", entry.key, GpxImportViewModel::class.java, featureFactory).show(track)
+        if (track != null) featureOwners.get("gpx", entry.key, GpxImportViewModel::class.java, featureFactory).show(track)
         groups.dismissScreenRequest()
     }
     fun prepareSaveRoute(stops: List<RouteStop>, transport: Transport, preferences: RoutePreferences,
@@ -435,7 +440,12 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
         "backup-import", launcherCapture) { owner, uri -> if (accepts(owner)) restoreUri = uri }
     val importTrack = rememberUiResultLauncher(ActivityResultContracts.OpenDocument(), resultOwner.requests,
         "gpx-import", launcherCapture) { owner, uri ->
-        if (uri != null && accepts(owner)) exitGuard.requestExit { gpxImports.read(uri) }
+        if (uri != null && gpxPage && accepts(owner)) {
+            val entryKey = history.current.key
+            exitGuard.requestExit {
+                if (history.current.key == entryKey) gpxImports.read(uri) { history.current.key == entryKey }
+            }
+        }
     }
     fun cleanupDirectionsPermission(owner: UiAsyncOwner) {
         val payload = resultOwner.takePayload("directions-permissions", owner) as? UiResultPayload.Permissions
@@ -629,10 +639,13 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
         }
     }
     LaunchedEffect(entries.map { it.key }, uiEntry.page) {
+        val returningToCard = uiEntry.page == UiPage.DIRECTIONS && uiEntry.key == informationDirectionsKey &&
+            uiEntry.parentKey == informationOwner
         if (entries.none { it.key == informationOwner } ||
-            (uiEntry.key != informationOwner && uiEntry.page != UiPage.MAP_EDITS)) {
+            (uiEntry.key != informationOwner && uiEntry.page != UiPage.MAP_EDITS && !returningToCard)) {
             informationSelection = null; informationOwner = null
         }
+        if (entries.none { it.key == informationDirectionsKey }) informationDirectionsKey = null
     }
     val informationSavedPlace = entries.lastOrNull { it.page == UiPage.PLACE }?.entityId?.let { id -> state.places.firstOrNull { it.id == id } }
     val informationMapPlace = informationSelection?.takeIf { selected -> selected.osmRef != null &&
@@ -654,6 +667,9 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
         if (!informationIsCurrent(key) || latitude == null || longitude == null ||
             !latitude.isFinite() || latitude !in -90.0..90.0 || !longitude.isFinite() || longitude !in -180.0..180.0) return
         openDirections()
+        if (informationOwner != null && history.current.parentKey == informationOwner) {
+            informationDirectionsKey = history.current.key
+        }
         navigationTarget = org.iz.navigation.car.NavigationTarget(org.iz.navigation.weather.WeatherCoordinate(latitude, longitude), name)
     }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -704,7 +720,8 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
             val place = if (uiEntry.page == UiPage.PLACE || uiEntry.page == UiPage.PUBLIC_PLACE)
                 state.places.firstOrNull { it.id == uiEntry.entityId } else null
             if (homeVisible && navigationState.trackFollow != null) {
-                TextButton(onClick = { openGpx() }, modifier = Modifier.fillMaxWidth().testTag("home-active-gpx")) {
+                TextButton(onClick = { navigation.state.value.trackFollow?.track?.let { openGpx(it) } },
+                    modifier = Modifier.fillMaxWidth().testTag("home-active-gpx")) {
                     Text("GPX takibine dön")
                 }
             }
@@ -712,7 +729,7 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
                 initialIntentPending -> Text("Açılıyor…", Modifier.padding(24.dp))
                 restoringUiInput -> Text("Kayıt açılıyor…", Modifier.padding(24.dp))
                 gpxPage -> GpxTrackScreen(track = importedGpx.track,
-                    browse = rememberUiGpxBrowse(browseHolder, uiEntry.key, (importedGpx.track ?: navigationState.trackFollow?.track)?.id,
+                    browse = rememberUiGpxBrowse(browseHolder, gpxOwnerKey, (importedGpx.track ?: navigationState.trackFollow?.track)?.id,
                         navigationState.trackFollow?.takeIf { it.track.id == (importedGpx.track ?: navigationState.trackFollow?.track)?.id }?.selection ?: org.iz.navigation.gpx.TrackFollowSelection()), active = navigationState.trackFollow,
                     fix = navigationState.fix, gpsStale = navigationState.gpsStale,
                     currentTransport = navigationState.sessionTransport.takeIf {
@@ -724,9 +741,13 @@ fun DiaryApp(incoming: Intent?, consumeIntent: () -> Unit, vm: DiaryViewModel = 
                     onImport = { importTrack.launch(arrayOf("application/gpx+xml", "application/xml", "text/xml", "application/octet-stream")) },
                     onSave = { track ->
                         if (!libraryBusy) {
+                            val entryKey = history.current.key
                             libraryBusy = true
                             vm.execute("GPX izi Rotalarım'a kaydedildi.") {
-                                try { library.saveTrack(track); gpxImports.show(track) }
+                                try {
+                                    library.saveTrack(track)
+                                    if (history.current.key == entryKey) gpxImports.show(track)
+                                }
                                 finally { libraryBusy = false }
                             }
                         }

@@ -14,7 +14,8 @@ internal class GpxImportViewModel(application: Application) : AndroidViewModel(a
     private val imports = GpxImportController(viewModelScope)
     val state = imports.state
     fun show(track: ImportedTrack?) = imports.show(track)
-    fun read(uri: Uri) = imports.read {
+    fun cancelRead() = imports.cancelRead()
+    fun read(uri: Uri, stillCurrent: () -> Boolean) = imports.read(stillCurrent) {
         withContext(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
             val name = runCatching {

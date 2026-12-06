@@ -350,8 +350,8 @@ class NominatimSearchTest {
         fixture().use { f ->
             val origin = org.iz.navigation.weather.WeatherCoordinate(39.912345, 32.812345)
             val viewbox = DirectionsViewbox.around(origin)
-            f.enqueue(page(place(15, "Yahya Çavuş", lat = 41.01, lon = 29.01)))
-            f.enqueue(page(place(15, "Yahya Çavuş", lat = 41.01, lon = 29.01),
+            f.enqueue(page(place(15, "Yahya Çavuş", lat = 40.03, lon = 32.66)))
+            f.enqueue(page(place(15, "Yahya Çavuş", lat = 40.03, lon = 32.66),
                 place(363072750, "Yahya Çavuş İlkokulu", lat = 39.94, lon = 32.86)))
             val first = f.search.searchForDirections("Yahya Çavuş", viewbox)
             assertEquals(listOf(363072750L, 15L),

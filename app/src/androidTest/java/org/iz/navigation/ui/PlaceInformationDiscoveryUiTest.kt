@@ -3,6 +3,9 @@ package org.iz.navigation.ui
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -14,6 +17,10 @@ import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.integration.MapPlaceCandidate
+import org.iz.navigation.integration.NearbyCode
+import org.iz.navigation.integration.NearbyFailure
+import org.iz.navigation.integration.NearbyFailureException
+import org.iz.navigation.integration.NearbyStage
 import org.junit.Assert.*
 import org.junit.After
 import org.junit.Rule
@@ -59,6 +66,28 @@ class PlaceInformationDiscoveryUiTest {
         compose.onNodeWithTag("place-info-open-information").assertIsEnabled().performClick()
         compose.runOnIdle { oldClick(); assertEquals(1, selected.size); assertSame(second, selected.single()); assertEquals(1, reads) }
     }
+    @Test fun httpErrorIsAnnouncedAndRetryReadsTheSamePoint() {
+        val requests = mutableListOf<Pair<Double, Double>>()
+        show { lat, lon ->
+            requests += lat to lon
+            if (requests.size == 1) throw NearbyFailureException(NearbyFailure(
+                NearbyCode.ND_HTTP_REJECTED, NearbyStage.HTTP, httpStatus = 503))
+            listOf(first, second)
+        }
+        compose.runOnIdle { owner.tap(41.0, 29.0, 17.0) }
+        compose.onNodeWithTag("place-info-discovery-status").assertTextContains("kabul etmedi", substring = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithTag("place-info-discovery-retry").performScrollTo().assertIsEnabled()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assertTextContains("Aynı noktada yeniden dene").performClick()
+        compose.onNodeWithTag("place-info-discovery-choice-1").performScrollTo().performClick()
+        compose.onNodeWithTag("place-info-open-information").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(41.0 to 29.0, 41.0 to 29.0), requests)
+            assertEquals(listOf(second), selected.toList())
+        }
+    }
+
     @Test fun replacementAndCloseRejectIgnoredCancellationLateDiscovery() {
         val lateFirst = deferred()
         val lateClosed = deferred()

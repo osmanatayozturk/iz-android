@@ -36,7 +36,8 @@ internal fun parseOverpassMapCandidates(json: String, catalog: OsmPresetCatalog?
         NearbyFailure(NearbyCode.ND_RESPONSE_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.RESPONSE_BYTES)), "OSM yanıtı boyut sınırını aştı.")
     val root = JSONObject(json)
     if (root.has("remark")) throw NearbyResponseException(NearbyFailure(NearbyCode.ND_SERVICE_ERROR, NearbyStage.PARSER), "OSM yer sorgusu tamamlanmadı.")
-    val array = root.optJSONArray("elements") ?: return emptyList()
+    val array = root.optJSONArray("elements") ?: throw NearbyResponseException(
+        NearbyFailure(NearbyCode.ND_INVALID_RESPONSE, NearbyStage.PARSER), "OSM yanıtında nesne listesi okunamadı.")
     if (array.length() > 2000) throw NearbyResponseException(
         NearbyFailure(NearbyCode.ND_OBJECT_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.OBJECT_COUNT)), "Bu bölgede çok fazla OSM nesnesi var.")
     return (0 until array.length()).mapNotNull { index ->
