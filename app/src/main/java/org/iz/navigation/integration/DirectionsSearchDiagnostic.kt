@@ -1,5 +1,7 @@
 package org.iz.navigation.integration
 
+import org.iz.navigation.navigation.QuickSearchLocationReason
+
 internal enum class DirectionsSearchService { NOMINATIM_FIRST, NOMINATIM_CONTINUATION, NOMINATIM_BOUNDED, OVERPASS }
 
 internal enum class DirectionsSearchResult { RESULTS, EMPTY, FAILED }
@@ -18,6 +20,7 @@ internal data class DirectionsSearchDiagnostic(
     val attempts: List<DirectionsSearchAttempt>,
     val result: DirectionsSearchResult,
     val resultCount: Int,
+    val locationReason: QuickSearchLocationReason? = null,
 )
 
 internal class DirectionsSearchProbe {

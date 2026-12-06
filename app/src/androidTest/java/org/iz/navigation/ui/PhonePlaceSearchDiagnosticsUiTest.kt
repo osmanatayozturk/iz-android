@@ -13,6 +13,9 @@ import org.iz.navigation.integration.DirectionsSearchResult
 import org.iz.navigation.integration.DirectionsSearchService
 import org.iz.navigation.integration.OsmServiceException
 import org.iz.navigation.navigation.NavigationState
+import org.iz.navigation.navigation.QuickSearchLocationReason
+import org.iz.navigation.navigation.QuickSearchLocationResult
+import org.iz.navigation.weather.WeatherCoordinate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -124,6 +127,87 @@ class PhonePlaceSearchDiagnosticsUiTest {
         compose.runOnIdle {
             assertEquals(listOf("Sentetik ka"), requests)
             assertEquals(NavigationState(), navigation.value)
+        }
+    }
+
+    @Test fun quickDirectionsKeepsGeneralResultsAndLabelsEarlierLocalResultsForTheSameQuery() {
+        val global = SelectedOsmPlace("Sentetik genel sonuç", 12.0, 14.0, OsmRef(OsmType.NODE, 910_002))
+        val locationReads = listOf(
+            QuickSearchLocationResult(null, QuickSearchLocationReason.NO_PERMISSION),
+            QuickSearchLocationResult(WeatherCoordinate(place.latitude, place.longitude), QuickSearchLocationReason.AVAILABLE),
+            QuickSearchLocationResult(null, QuickSearchLocationReason.TIMEOUT),
+            QuickSearchLocationResult(null, QuickSearchLocationReason.NO_USABLE_FIX),
+        )
+        val requested = mutableListOf<String>()
+        var located = 0
+        val navigation = MutableStateFlow(NavigationState())
+        val search: SearchWithLocation = { submitted, publish, read ->
+            requested += submitted
+            val coordinate = read()
+            val results = if (coordinate == null) listOf(global) else listOf(place)
+            val boxed = coordinate != null
+            publish(DirectionsSearchDiagnostic(boxed, boxed, emptyList(), DirectionsSearchResult.RESULTS, results.size))
+            results
+        }
+        compose.setContent { IzTheme {
+            QuickDirectionsDialog(
+                places = emptyList(), navigationState = navigation, locate = { error("Tarif konumu okunmamalı") },
+                validateOrigin = {}, plan = { _, _, _, _ -> error("Rota planlanmamalı") },
+                activate = { _, _, _ -> error("Tarif başlatılmamalı") },
+                onDismiss = {}, onStarted = { error("Tarif başlatılmamalı") },
+                searchLocation = { locationReads[located++] }, searchWithLocation = search,
+            )
+        } }
+        val list = compose.onNodeWithTag("quick-destinations")
+        val query = hasTestTag("quick-search-query")
+        val submit = hasTestTag("quick-search-submit")
+        val notice = hasTestTag("quick-search-general-notice")
+        val earlier = hasText("Önceki yerel OSM sonuçları")
+        val general = hasText("Genel arama sonuçları")
+        list.performScrollToNode(query)
+        compose.onNode(query).performTextReplacement("Sentetik")
+        compose.onNode(submit).performClick()
+        list.performScrollToNode(notice)
+        compose.onNode(notice).assertTextContains("Konum izni yok.", substring = true)
+            .assertTextContains("şehir veya ilçe ekleyip yeniden ara", substring = true)
+        list.performScrollToNode(general)
+        list.performScrollToNode(hasText(global.name))
+        compose.onNodeWithText(global.name).assertIsDisplayed()
+        compose.onNode(earlier).assertDoesNotExist()
+
+        list.performScrollToNode(submit)
+        compose.onNode(submit).performClick()
+        list.performScrollToNode(hasText(place.name))
+        compose.onNodeWithText(place.name).assertIsDisplayed()
+        compose.onNode(notice).assertDoesNotExist()
+
+        list.performScrollToNode(submit)
+        compose.onNode(submit).performClick()
+        list.performScrollToNode(notice)
+        compose.onNode(notice).assertTextContains("Konum zamanında alınamadı.", substring = true)
+        list.performScrollToNode(earlier)
+        compose.onNode(earlier).assertIsDisplayed()
+        list.performScrollToNode(hasText(global.name))
+        compose.onNodeWithText(global.name).assertIsDisplayed()
+        list.performScrollToNode(hasText(place.name))
+        compose.onNode(hasText(place.name) and hasClickAction()).performClick()
+        compose.onNodeWithTag("quick-route-options").assertIsDisplayed()
+        compose.onNodeWithText(place.name).assertIsDisplayed()
+
+        compose.onNodeWithTag("quick-back").performClick()
+        list.performScrollToNode(query)
+        compose.onNode(query).performTextReplacement("Sentetik Ankara")
+        compose.onNode(earlier).assertDoesNotExist()
+        compose.onNode(notice).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(List(3) { "Sentetik" }, requested); assertEquals(3, located) }
+        compose.onNode(submit).performClick()
+        list.performScrollToNode(notice)
+        compose.onNode(notice).assertTextContains("Kullanılabilir konum alınamadı.", substring = true)
+        list.performScrollToNode(hasText(global.name))
+        compose.onNodeWithText(global.name).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(List(3) { "Sentetik" } + "Sentetik Ankara", requested)
+            assertEquals(4, located)
         }
     }
 

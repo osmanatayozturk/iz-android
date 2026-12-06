@@ -82,6 +82,8 @@ interface NavigationRuntime : NavigationCueRuntime {
     fun canLocateQuickly(): Boolean = hasPreciseLocation()
     suspend fun cachedQuickLocation(precise: Boolean): NavigationFix? = null
     suspend fun locateApproximate(): NavigationFix? = null
+    suspend fun cachedQuickSearchLocation(precise: Boolean, onStale: () -> Unit): NavigationFix? = cachedQuickLocation(precise)
+    suspend fun locateQuickSearchApproximate(): NavigationFix? = locateApproximate()
     /** The Android runtime commits while holding the recorder's mutex. */
     suspend fun prepareQuickSession(transport: Transport, stillCurrent: () -> Boolean,
         commit: (Journey?) -> Unit) {
@@ -418,12 +420,14 @@ class JourneyNavigationCoordinator(
             startStillCurrent = stillCurrent)
     suspend fun activateRoute(route: PlannedRoute, replaceTrackFollow: Boolean = false): String = activate(route, false, true, replaceTrackFollow)
 
-    internal suspend fun quickSearchCoordinate(): WeatherCoordinate? = findQuickSearchCoordinate(
+    internal suspend fun quickSearchCoordinate(): WeatherCoordinate? = quickSearchLocation().coordinate
+
+    internal suspend fun quickSearchLocation(): QuickSearchLocationResult = findQuickSearchLocation(
         canLocate = runtime::canLocateQuickly,
         hasFine = runtime::hasPreciseLocation,
         visible = { state.value.takeUnless { it.simulation || simulationEnabled }?.fix },
-        cached = runtime::cachedQuickLocation,
-        approximate = runtime::locateApproximate,
+        cached = runtime::cachedQuickSearchLocation,
+        approximate = runtime::locateQuickSearchApproximate,
         now = clock,
     )
 

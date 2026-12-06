@@ -5,7 +5,12 @@ import kotlinx.coroutines.test.*
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
+import org.iz.navigation.integration.DirectionsSearchDiagnostic
+import org.iz.navigation.integration.DirectionsSearchResult
 import org.iz.navigation.integration.OsmServiceException
+import org.iz.navigation.navigation.QuickSearchLocationReason
+import org.iz.navigation.navigation.QuickSearchLocationResult
+import org.iz.navigation.weather.WeatherCoordinate
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -25,6 +30,47 @@ import kotlin.coroutines.suspendCoroutine
 class OsmSearchControllerTest {
     private val buildingA = SelectedOsmPlace("Örnek bina", 40.0, 30.0, OsmRef(OsmType.WAY, 101))
     private val buildingB = SelectedOsmPlace("Örnek bina", 40.001, 30.001, OsmRef(OsmType.WAY, 102))
+
+    @Test fun earlierLocalResultsRequireBoxAndOsmIdentityAndExpireWithSearchScope() = runTest {
+        val outside = buildingA.copy(name = "Uzak", latitude = 41.0, osmRef = OsmRef(OsmType.WAY, 103))
+        val unidentified = buildingA.copy(name = "Kimliği yok", osmRef = null)
+        val global = outside.copy(name = "Genel", osmRef = OsmRef(OsmType.WAY, 104))
+        val currentB = buildingB.copy(name = "Güncel ad")
+        val fix = WeatherCoordinate(40.0, 30.0)
+        var location = QuickSearchLocationResult(fix, QuickSearchLocationReason.AVAILABLE)
+        var requests = 0
+        val controller = OsmSearchController.withLocation(backgroundScope, "örnek", locate = { location }) { _, publish, read ->
+            requests++
+            val hasBox = read() != null
+            val results = if (hasBox) listOf(buildingA, buildingB, unidentified, outside) else listOf(global, currentB)
+            publish(DirectionsSearchDiagnostic(hasBox, hasBox, emptyList(), DirectionsSearchResult.RESULTS, results.size))
+            results
+        }
+        controller.submit(); runCurrent()
+        assertEquals(listOf(buildingA, buildingB, unidentified, outside), controller.state.value.results)
+        location = QuickSearchLocationResult(null, QuickSearchLocationReason.STALE)
+        controller.submit(); runCurrent()
+        val general = controller.state.value
+        assertEquals(listOf(global, currentB), general.results)
+        assertEquals(listOf(buildingA), general.earlierLocalResults)
+        assertEquals(QuickSearchLocationReason.STALE, general.diagnostic?.locationReason)
+        assertTrue(controller.canSelect(general.submissionId, buildingA))
+
+        controller.settingsChanged(); runCurrent()
+        assertEquals(2, requests)
+        assertFalse(controller.canSelect(general.submissionId, buildingA))
+        controller.submit(); runCurrent()
+        assertTrue(controller.state.value.earlierLocalResults.isEmpty())
+
+        location = QuickSearchLocationResult(fix, QuickSearchLocationReason.AVAILABLE)
+        controller.submit(); runCurrent()
+        controller.edit("örnek Ankara")
+        location = QuickSearchLocationResult(null, QuickSearchLocationReason.NO_PERMISSION)
+        controller.submit(); runCurrent()
+        assertTrue(controller.state.value.earlierLocalResults.isEmpty())
+        controller.close()
+        assertEquals(OsmSearchUiState(""), controller.state.value)
+    }
 
     @Test fun typingDoesNotSearchAndExplicitSearchPreservesAllBuildingObjects() = runTest {
         val queries = mutableListOf<String>()
