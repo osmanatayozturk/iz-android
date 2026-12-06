@@ -113,7 +113,7 @@ class PartialNameDirectionsUiTest {
                     },
                     activate = { route, _, _ -> activated += route; route.id },
                     onDismiss = {}, onStarted = { completed++ }, hasLocationPermission = { true },
-                    searchPlaces = { query -> submit(query) {} },
+                    searchPlaces = if (boundedSecond) null else { query -> submit(query) {} },
                     searchWithDiagnostics = if (boundedSecond) submit else null,
                 )
             }
