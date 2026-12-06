@@ -47,6 +47,22 @@ class OsmPlaces(context: Context) {
         readBudget = { OsmReadBudget.fromJson(preferences.getString("overpass_budget", null)) },
         writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
         execute = { client.newCall(it).execute() },
+        readReverse = { request, read ->
+            kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                        continuation.resumeWith(Result.failure(e))
+                    }
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        response.use {
+                            if (continuation.isActive) continuation.resumeWith(runCatching { read(it) })
+                        }
+                    }
+                })
+            }
+        },
     )
 
     private val outlineRead = OverpassRead(
@@ -113,6 +129,9 @@ class OsmPlaces(context: Context) {
 
     suspend fun nearby(latitude: Double, longitude: Double): List<SelectedOsmPlace> =
         nearbyCandidates(latitude, longitude).map { it.place }
+
+    internal suspend fun searchInformationAt(latitude: Double, longitude: Double): List<MapPlaceCandidate> =
+        withContext(Dispatchers.IO) { nominatimSearch.informationAt(latitude, longitude) }
 
     /** Local recovery only. The existing Overpass lookup remains a separate operation. */
     internal suspend fun nearbyInformationCachedCandidates(latitude: Double, longitude: Double): List<MapPlaceCandidate> =

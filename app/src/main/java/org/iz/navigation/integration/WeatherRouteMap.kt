@@ -263,7 +263,8 @@ private fun ColumnScope.WeatherRouteMapContent(
             identity = { currentPlaceInformationIdentity to placeServices.read() },
             stillCurrent = { currentPlaceInformationIdentity == placeInformationIdentity &&
                 discoveryLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-            outline = { places.selectedOutline(requireNotNull(it.place.osmRef)) })
+            outline = { places.selectedOutline(requireNotNull(it.place.osmRef)) },
+            informationAt = places::searchInformationAt)
     }
     val currentMultiSelectionChanged by rememberUpdatedState(onMultiSelectionOpenChanged)
     val multiSelectionOpen = discovery.state.open && discovery.state.candidates.size > 1

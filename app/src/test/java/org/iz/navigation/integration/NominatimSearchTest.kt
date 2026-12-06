@@ -24,6 +24,57 @@ import java.security.MessageDigest
 class NominatimSearchTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun informationLookupSendsFourDecimalPoiRequestAndKeepsNearbyOsmIdentity() = runTest {
+        fixture().use { f ->
+            f.enqueue("""
+                {"osm_type":"node","osm_id":910001,"name":"Fixture Cafe",
+                 "display_name":"Fixture Cafe, Example","lat":"39.92508","lon":"32.85503",
+                 "category":"amenity","type":"cafe","addresstype":"amenity","place_rank":30}
+            """.trimIndent())
+
+            val candidate = f.search.informationAt(39.92506, 32.85504).single()
+            assertEquals(OsmType.NODE, candidate.place.osmRef?.type)
+            assertEquals(910001L, candidate.place.osmRef?.id)
+            assertEquals("Fixture Cafe", candidate.place.name)
+            assertEquals(39.92508, candidate.place.latitude, 0.0)
+            assertEquals(32.85503, candidate.place.longitude, 0.0)
+            assertTrue(candidate.requiresConfirmation)
+
+            assertEquals(1, f.server.requestCount)
+            val request = f.server.takeRequest()
+            assertEquals("GET", request.method)
+            val url = checkNotNull(request.requestUrl)
+            assertEquals("/reverse", url.encodedPath)
+            assertEquals(listOf("39.9251"), url.queryParameterValues("lat"))
+            assertEquals(listOf("32.8550"), url.queryParameterValues("lon"))
+            assertEquals("poi", url.queryParameter("layer"))
+            assertEquals("18", url.queryParameter("zoom"))
+            assertEquals("jsonv2", url.queryParameter("format"))
+        }
+    }
+
+    @Test fun informationLookupDiscardsFarUnidentifiedAndStreetResponses() = runTest {
+        val responses = mapOf(
+            "far venue" to """
+                {"osm_type":"node","osm_id":910002,"name":"Far Cafe","display_name":"Far Cafe, Example",
+                 "lat":"39.93008","lon":"32.85503","category":"amenity","type":"cafe","place_rank":30}
+            """,
+            "missing OSM id" to """
+                {"osm_type":"node","name":"Unidentified Cafe","display_name":"Unidentified Cafe, Example",
+                 "lat":"39.92508","lon":"32.85503","category":"amenity","type":"cafe","place_rank":30}
+            """,
+            "street instead of venue" to """
+                {"osm_type":"way","osm_id":910003,"name":"Fixture Street","display_name":"Fixture Street, Example",
+                 "lat":"39.92508","lon":"32.85503","category":"highway","type":"residential","place_rank":26}
+            """,
+        )
+        for ((reason, json) in responses) fixture().use { f ->
+            f.enqueue(json.trimIndent())
+            assertTrue(reason, f.search.informationAt(39.92506, 32.85504).isEmpty())
+            assertEquals(reason, 1, f.server.requestCount)
+        }
+    }
+
     @Test fun generalQueryFindsBranchWithOneCanonicalExclusionRequest() = runTest {
         fixture().use { f ->
             f.enqueue(page(place(1, "Head office"), place(2, "Bus stop", "node")))

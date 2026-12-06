@@ -25,7 +25,47 @@ internal class NominatimSearch(
     private val execute: (Request) -> Response,
     private val now: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val readReverse: suspend (Request, (Response) -> String) -> String =
+        { request, read -> execute(request).use(read) },
 ) {
+    /** Invoked by the explicit map action, never by a primary tap or a search continuation. */
+    suspend fun informationAt(latitude: Double, longitude: Double): List<MapPlaceCandidate> = mutex.withLock {
+        require(validCoordinate(latitude, longitude))
+        val configured = endpoint()
+        val base = configured.toHttpUrl()
+        val path = base.pathSegments.dropLastWhile { it.isEmpty() }
+        require(path.lastOrNull() == "search") { "Nominatim adresi yakın yer aramasını desteklemiyor." }
+        val url = base.newBuilder().encodedPath(base.encodedPath.trimEnd('/').substringBeforeLast('/') + "/reverse")
+            .query(null).fragment(null)
+            .addQueryParameter("lat", String.format(Locale.US, "%.4f", latitude))
+            .addQueryParameter("lon", String.format(Locale.US, "%.4f", longitude))
+            .addQueryParameter("layer", "poi").addQueryParameter("zoom", "18")
+            .addQueryParameter("format", "jsonv2").addQueryParameter("addressdetails", "0").build()
+        fun checkCurrent() {
+            if (endpoint() != configured) throw CancellationException("Arama servisi değişti.")
+        }
+        val request = prepareRequest(url, ::checkCurrent)
+        val context = coroutineContext
+        val json = readReverse(request) { readResponse(it) { context.ensureActive() } }
+        context.ensureActive()
+        checkCurrent()
+        val item = org.json.JSONObject(json)
+        val id = item.opt("osm_id")?.toString()?.toLongOrNull() ?: return@withLock emptyList()
+        val ref = osmRef(item.optString("osm_type"), id) ?: return@withLock emptyList()
+        val name = (item.opt("name") as? String)?.trim().orEmpty()
+        val lat = item.optDouble("lat", Double.NaN)
+        val lon = item.optDouble("lon", Double.NaN)
+        if (name.isEmpty() || !validCoordinate(lat, lon)) return@withLock emptyList()
+        val category = item.opt("category") as? String ?: return@withLock emptyList()
+        val type = item.opt("type") as? String ?: return@withLock emptyList()
+        val kind = nearbyCachedKind(mapOf(category to type), ref.type)
+            ?: return@withLock emptyList()
+        val place = SelectedOsmPlace(name, lat, lon, ref, item.opt("display_name") as? String)
+        val candidate = MapPlaceCandidate(place, if (kind == NearbyCachedKind.BUILDING) "Bina" else "Mekân",
+            requiresConfirmation = true)
+        rankMapCandidates(listOf(candidate), latitude, longitude).candidates.filter { it.distanceMeters <= 30.0 }
+    }
+
     suspend fun search(query: String): List<SelectedOsmPlace> = search(query, directions = false, viewbox = null) { emptyList() }
 
     suspend fun searchForDirections(
@@ -189,6 +229,23 @@ internal class NominatimSearch(
         checkCurrent()
         if (cached != null) return selected(cached, fromCache = true)
 
+        val request = prepareRequest(url, checkCurrent)
+        execute(request).use { response ->
+            context.ensureActive()
+            checkCurrent()
+            val json = readResponse(response) { context.ensureActive() }
+            val result = parsePage(json)
+            context.ensureActive()
+            checkCurrent()
+            writeCache(key, json)
+            context.ensureActive()
+            return selected(result, fromCache = false)
+        }
+    }
+
+    private suspend fun prepareRequest(url: HttpUrl, checkCurrent: () -> Unit): Request {
+        val context = coroutineContext
+        context.ensureActive()
         checkCooldown()
         val wait = (readLong("nominatim_last_request") + 1_000 - now()).coerceIn(0, 1_000)
         if (wait > 0) pause(wait)
@@ -197,26 +254,19 @@ internal class NominatimSearch(
         checkCooldown()
         check(writeLong("nominatim_last_request", now())) { "Arama sınırı kaydedilemedi." }
         context.ensureActive()
-        val request = Request.Builder().url(url).header("User-Agent", osmUserAgent)
+        return Request.Builder().url(url).header("User-Agent", osmUserAgent)
             .header("Accept", "application/json").header("Accept-Language", "tr").get().build()
-        execute(request).use { response ->
-            context.ensureActive()
-            checkCurrent()
-            if (response.code == 429 || response.code == 406) {
-                check(writeLong("nominatim_cooldown", now() + retryAfterMillis(response))) { "Arama bekleme süresi kaydedilemedi." }
-                context.ensureActive()
-                throw OsmServiceException("Yer arama servisi beklememizi istiyor. Biraz sonra yeniden ara.")
-            }
-            if (!response.isSuccessful) throw OsmServiceException("Yer araması şu an kullanılamıyor (" + response.code + ").")
-            val json = readLimited(response, 512_000) { context.ensureActive() }
-            context.ensureActive()
-            val result = parsePage(json)
-            context.ensureActive()
-            checkCurrent()
-            writeCache(key, json)
-            context.ensureActive()
-            return selected(result, fromCache = false)
+    }
+
+    private fun readResponse(response: Response, checkActive: () -> Unit): String {
+        checkActive()
+        if (response.code == 429 || response.code == 406) {
+            check(writeLong("nominatim_cooldown", now() + retryAfterMillis(response))) { "Arama bekleme süresi kaydedilemedi." }
+            checkActive()
+            throw OsmServiceException("Yer arama servisi beklememizi istiyor. Biraz sonra yeniden ara.")
         }
+        if (!response.isSuccessful) throw OsmServiceException("Yer araması şu an kullanılamıyor (" + response.code + ").")
+        return readLimited(response, 512_000) { checkActive() }
     }
 
     private fun checkCooldown() {
