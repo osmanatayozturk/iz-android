@@ -142,8 +142,7 @@ class PartialNameDirectionsUiTest {
         }
         val targetRow = hasText(target.name) and !hasSetTextAction()
         list.performScrollToNode(targetRow)
-        compose.onNode(targetRow).assertIsDisplayed()
-        compose.onNodeWithText(address, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(targetRow).assertIsDisplayed().assertTextContains(address)
         compose.onNode(targetRow).performClick()
         compose.onNodeWithTag("quick-route-options").performScrollToNode(hasTestTag("quick-mode-CAR"))
         compose.onNodeWithTag("quick-mode-CAR").performClick()
