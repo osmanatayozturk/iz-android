@@ -48,6 +48,7 @@ class OfflineCorridorRenderTest {
 
     private class Fixture(val directory: File, val missingTile: Boolean) {
         val calls = ConcurrentHashMap<String, Int>()
+        val responseCodes = ConcurrentHashMap<String, Int>()
         private val upstreamOpen = AtomicBoolean(true)
         val upstreamReadsAfterReady = AtomicInteger()
         fun closeUpstream(): Map<String, Int> {
@@ -79,8 +80,10 @@ class OfflineCorridorRenderTest {
                 url == "https://tiles.openfreemap.org/planet/fixture/12/2048/2048.pbf" && !missingTile -> tile
                 else -> null
             }
+            val code = if (bytes == null) 404 else 200
+            responseCodes[url] = code
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(if (bytes == null) 404 else 200).message("Isolated fixed response")
+                .code(code).message("Isolated fixed response")
                 .header("Cache-Control", "public, max-age=3600").header("ETag", "fixture")
                 .body((bytes ?: ByteArray(0)).toResponseBody()).build()
         }.build()
@@ -97,6 +100,17 @@ class OfflineCorridorRenderTest {
     private fun request() = OfflineCorridorRequest("synthetic-" + UUID.randomUUID(), "a".repeat(64),
         listOf(OfflinePoint(center.latitude - 0.001, center.longitude - 0.001),
             OfflinePoint(center.latitude + 0.001, center.longitude + 0.001)), 100.0, 12, 12)
+
+    private fun assertAcquisition(fixture: Fixture, session: OfflineCorridorSession, tileCode: Int) {
+        val expected = mapOf(OPEN_FREE_MAP_STYLE to 200,
+            "https://tiles.openfreemap.org/planet" to 200,
+            "https://tiles.openfreemap.org/planet/fixture/12/2048/2048.pbf" to tileCode)
+        val detail = "preparationFailure=${session.preparationFailure} fixedResponses=${fixture.calls.size}"
+        assertEquals("Every intended acquisition request must reach its fixture once; $detail",
+            expected.keys.associateWith { 1 }, fixture.calls.toMap())
+        assertEquals("Style and TileJSON must succeed before the selected tile response; $detail",
+            expected, fixture.responseCodes.toMap())
+    }
 
     @Test fun normalPreparationThenDisconnectedPackagedRoadAndRouteReachPixels() {
         assertOfflineQa()
@@ -115,7 +129,8 @@ class OfflineCorridorRenderTest {
             }
             stage = "native READY after normal acquisition"
             ui.waitUntil(20_000) { session!!.state.value?.status in setOf(OfflinePackStatus.READY, OfflinePackStatus.ERROR) }
-            assertEquals(stage, OfflinePackStatus.READY, session!!.state.value?.status)
+            assertAcquisition(fixture, session!!, 200)
+            assertEquals("$stage preparationFailure=${session!!.preparationFailure}", OfflinePackStatus.READY, session!!.state.value?.status)
             assertTrue(session!!.state.value!!.downloadedBytes > 0)
             assertEquals(3, fixture.calls.size)
             assertTrue(fixture.calls.values.all { it == 1 })
@@ -201,7 +216,7 @@ class OfflineCorridorRenderTest {
             assertEquals("Rendering cannot acquire any new upstream resource", acquisitionCalls, fixture.calls.toMap())
             assertOfflineQa()
         } catch (failure: Throwable) {
-            throw AssertionError("Offline stage=$stage state=${session?.state?.value?.status} fixedResponses=${fixture.calls.size}", failure)
+            throw AssertionError("Offline stage=$stage state=${session?.state?.value?.status} fixedResponses=${fixture.calls.size} preparationFailure=${session?.preparationFailure}", failure)
         } finally {
             instrumentation.runOnMainSync {
                 session?.setInUse(false)
@@ -225,6 +240,7 @@ class OfflineCorridorRenderTest {
                 assertTrue(session!!.download())
             }
             ui.waitUntil(20_000) { session!!.state.value?.status == OfflinePackStatus.ERROR }
+            assertAcquisition(fixture, session!!, 404)
             instrumentation.runOnMainSync {
                 assertNull(session!!.renderStyle(overlay))
                 assertFalse(session!!.covers(OfflinePoint(center.latitude, center.longitude), 12.0))

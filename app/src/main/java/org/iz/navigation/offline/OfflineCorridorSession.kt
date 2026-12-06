@@ -9,6 +9,13 @@ import kotlinx.coroutines.*
 import org.iz.navigation.integration.OsmMapRuntime
 import okhttp3.Request
 
+internal enum class OfflinePreparationStage {
+    TILE_JOURNAL, CORPUS_JOURNAL, TRANSPORT, FONT_ASSETS, NOTICE_ASSETS,
+    STYLE_RESPONSE, SOURCE_RESPONSE, VECTOR_RESPONSES, MATERIALIZE, PUBLISH, NATIVE_REGION,
+}
+internal data class OfflinePreparationFailure(val stage: OfflinePreparationStage,
+    val exception: String, val source: String?)
+
 /**
  * Application-owned preparation facade. UI commands are MAIN-only; blocking provider/storage
  * work is IO. Constructor/restore never starts a job, SDK manager, recording, speech or request.
@@ -28,6 +35,9 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
     @Volatile private var localLease: AutoCloseable? = null
     @Volatile private var localOwner: OfflinePack? = null
     @Volatile private var audited: Pair<File, AuditedOfflineStyle>? = null
+    /** Current preparation only; fixed stage/type/source line, never paths, URLs or exception messages. */
+    @Volatile internal var preparationFailure: OfflinePreparationFailure? = null
+        private set
 
     private val transferLifetime = OfflineTransferLifetime(::stopAcquisition, ::retireLocal)
 
@@ -168,12 +178,14 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
     private fun prepareResources(pack: OfflinePack, existing: Boolean, ready: () -> Unit, failed: (String) -> Unit) {
         requireMain()
         if (!matches(pack)) return
+        preparationFailure = null
         val baseClient = acquisitionClient(app)
         val local = OsmMapRuntime.localOfflineResources(app)
         worker = scope.launch {
             var ownedLease: AutoCloseable? = null
             var ownedLocal: AutoCloseable? = null
             var handedOff = false
+            var stage = OfflinePreparationStage.TILE_JOURNAL
             try {
                 fun current() {
                     ensureActive()
@@ -181,7 +193,8 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
                 }
                 current()
                 val keys = styles.tileKeys(pack)
-                check(styles.saveTileKeys(pack, keys))
+                styles.requireSaveTileKeys(pack, keys)
+                stage = OfflinePreparationStage.CORPUS_JOURNAL
                 val key = OfflineRegionIdentity.key(pack, "0".repeat(64))
                 val corpusParent = File(styles.directory, "corpus")
                 require(!java.nio.file.Files.isSymbolicLink(corpusParent.toPath()) &&
@@ -199,6 +212,7 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
                 val calls = OfflineDownloadCalls(baseClient, budget, "Iz/offline (org.iz.navigation)") {
                     corpus.admit(it.url.toString())
                 }
+                stage = OfflinePreparationStage.TRANSPORT
                 withContext(Dispatchers.Main.immediate) {
                     current()
                     check(lease == null)
@@ -228,9 +242,13 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
                         output.toByteArray()
                     }
                 }
+                stage = OfflinePreparationStage.FONT_ASSETS
                 val bundle = OfflineLabelledProfile.glyphBundle(::asset)
+                stage = OfflinePreparationStage.NOTICE_ASSETS
                 OfflineLabelledProfile.installNotices(styles.directory, ::asset)
+                stage = OfflinePreparationStage.STYLE_RESPONSE
                 val raw = corpus.obtain(OPEN_FREE_MAP_STYLE, "style", ::fetch)
+                stage = OfflinePreparationStage.SOURCE_RESPONSE
                 val resolved = OfflineLabelledProfile.resolve(raw) { url -> corpus.obtain(url, "source", ::fetch) }
                 val source = org.json.JSONObject(resolved.json).getJSONObject("sources").getJSONObject("openmaptiles")
                 val templates = source.getJSONArray("tiles")
@@ -246,11 +264,14 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
                 }.toSet()
                 require(urls.size == coordinates.size && keys.all { it in urls })
                 corpus.allowTiles(urls)
+                stage = OfflinePreparationStage.VECTOR_RESPONSES
                 for (url in urls.sorted()) { current(); corpus.obtain(url, "vector", ::fetch) }
                 val (acquisition, tiles) = corpus.seal(urls)
+                stage = OfflinePreparationStage.MATERIALIZE
                 val (profile, resources) = OfflineLabelledProfile.materialize(resolved, bundle, styles.directory,
                     corpusDirectory, acquisition, tiles)
                 current()
+                stage = OfflinePreparationStage.PUBLISH
                 val retained = styles.load(pack)
                 if (existing) require(retained != null)
                 if (retained != null) require(retained.second.closure.styleSha256 == profile.closure.styleSha256)
@@ -268,11 +289,18 @@ class OfflineCorridorSession internal constructor(context: Context, directory: F
                 withContext(Dispatchers.Main.immediate) {
                     current()
                     audited = pinned
+                    stage = OfflinePreparationStage.NATIVE_REGION
                     ready()
                     handedOff = true
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            catch (error: Exception) {
+                if (matches(pack)) {
+                    val source = error.stackTrace.firstOrNull {
+                        it.className.startsWith("org.iz.navigation.offline.")
+                    }?.let { it.className.substringAfterLast('.') + "#" + it.methodName + ":" + it.lineNumber }
+                    preparationFailure = OfflinePreparationFailure(stage, error.javaClass.simpleName, source)
+                }
                 withContext(Dispatchers.Main.immediate) {
                     if (matches(pack)) {
                         retireTransfer()

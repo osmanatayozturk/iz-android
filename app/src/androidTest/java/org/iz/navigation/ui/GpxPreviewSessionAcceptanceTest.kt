@@ -3,13 +3,17 @@ package org.iz.navigation.ui
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.view.descendants
@@ -70,11 +74,9 @@ class GpxPreviewSessionAcceptanceTest {
             compose.onNodeWithTag("gpx-reverse").performScrollTo().performClick()
             assertPreview(original, "2/2", "Yön: ters")
 
-            val map = awaitSelectedLine(LatLng(0.202, 0.206), LatLng(0.20, 0.200))
+            val (view, map) = awaitSelectedLine(LatLng(0.202, 0.206), LatLng(0.20, 0.200))
             val middle = LatLng(0.201, 0.203)
-            val tap = compose.runOnIdle { map.projection.toScreenLocation(middle) }
-            compose.onNodeWithTag("gpx-map").performTouchInput { longClick(Offset(tap.x, tap.y)) }
-            compose.waitUntil(8_000) { compose.onAllNodesWithTag("gpx-reset-start").fetchSemanticsNodes().size == 1 }
+            selectNativeStart(view, map, middle)
             awaitSelectedLine(middle, LatLng(0.20, 0.200))
 
             compose.onNodeWithTag("gpx-segment").performScrollTo().performClick()
@@ -175,7 +177,7 @@ class GpxPreviewSessionAcceptanceTest {
         compose.onNodeWithTag("gpx-reverse").assertTextContains(direction, substring = true)
     }
 
-    private fun awaitSelectedLine(start: LatLng, end: LatLng): MapLibreMap {
+    private fun awaitSelectedLine(start: LatLng, end: LatLng): Pair<MapView, MapLibreMap> {
         val node = compose.onNodeWithTag("gpx-map")
         node.performScrollTo().assertIsDisplayed()
         var view: MapView? = null
@@ -195,7 +197,50 @@ class GpxPreviewSessionAcceptanceTest {
                     current.queryRenderedFeatures(viewport, "gpx-selection-line").isNotEmpty()
             }
         }
-        return requireNotNull(map)
+        return requireNotNull(view) to requireNotNull(map)
+    }
+
+    private fun selectNativeStart(view: MapView, map: MapLibreMap, middle: LatLng) {
+        val (x, y) = compose.runOnIdle {
+            val position = IntArray(2).also(view::getLocationOnScreen)
+            val visible = Rect()
+            check(view.getLocalVisibleRect(visible)) { "GPX native map is not visible" }
+            val local = map.projection.toScreenLocation(middle)
+            check(visible.contains(local.x.toInt(), local.y.toInt())) {
+                "GPX projected start is outside the visible native map"
+            }
+            (position[0] + local.x) to (position[1] + local.y)
+        }
+        val downAt = SystemClock.uptimeMillis()
+        fun send(action: Int) {
+            val event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0)
+                .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            try {
+                check(instrumentation.uiAutomation.injectInputEvent(event, true)) {
+                    "GPX native start touch injection was rejected"
+                }
+            } finally {
+                event.recycle()
+            }
+        }
+        send(MotionEvent.ACTION_DOWN)
+        try {
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 200)
+            send(MotionEvent.ACTION_UP)
+        } catch (failure: Throwable) {
+            send(MotionEvent.ACTION_CANCEL)
+            throw failure
+        }
+        try {
+            compose.waitUntil(8_000) { compose.onAllNodesWithTag("gpx-reset-start").fetchSemanticsNodes().size == 1 }
+        } catch (failure: ComposeTimeoutException) {
+            val candidateDialog = compose.onAllNodesWithTag("gpx-start-candidate-0").fetchSemanticsNodes().isNotEmpty()
+            val endPointRejected = compose.onAllNodesWithText("Bölüm sonundan önce bir nokta seç.").fetchSemanticsNodes().isNotEmpty()
+            throw AssertionError(
+                "GPX native long press left no selected start (candidate dialog=$candidateDialog, end point rejected=$endPointRejected)",
+                failure,
+            )
+        }
     }
 
     private fun markerMatches(map: MapLibreMap, source: String, expected: LatLng): Boolean =
