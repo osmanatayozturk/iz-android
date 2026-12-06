@@ -13,7 +13,10 @@ import okhttp3.Request
  * Application-owned preparation facade. UI commands are MAIN-only; blocking provider/storage
  * work is IO. Constructor/restore never starts a job, SDK manager, recording, speech or request.
  */
-class OfflineCorridorSession(context: Context, directory: File = File(context.noBackupFilesDir, "offline-corridor")) {
+class OfflineCorridorSession internal constructor(context: Context, directory: File,
+    private val acquisitionClient: (Context) -> okhttp3.OkHttpClient) {
+    constructor(context: Context, directory: File = File(context.noBackupFilesDir, "offline-corridor")) :
+        this(context, directory, OsmMapRuntime::offlineClient)
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -165,7 +168,7 @@ class OfflineCorridorSession(context: Context, directory: File = File(context.no
     private fun prepareResources(pack: OfflinePack, existing: Boolean, ready: () -> Unit, failed: (String) -> Unit) {
         requireMain()
         if (!matches(pack)) return
-        val baseClient = OsmMapRuntime.offlineClient(app)
+        val baseClient = acquisitionClient(app)
         val local = OsmMapRuntime.localOfflineResources(app)
         worker = scope.launch {
             var ownedLease: AutoCloseable? = null

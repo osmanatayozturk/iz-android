@@ -229,7 +229,31 @@ internal object OsmMapRuntime {
                 chain.proceed(request)
             }
             .build()
-        offlineRouter = OfflineMapHttpRouter(ordinary)
+        // Native13.6.1 parks HTTPS requests before Call.Factory when Android is offline.
+        // A verified local corpus is a transport even with no physical network. Keep that
+        // override lease-bound, and independently gate ordinary HTTP by the real network.
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val localOverride = java.util.concurrent.atomic.AtomicBoolean(false)
+        lateinit var local: org.iz.navigation.offline.OfflineLocalResources
+        local = org.iz.navigation.offline.OfflineLocalResources {
+            // Gate ordinary requests before enabling native access. On a worker-thread close,
+            // keep the gate until MAIN has actually restored system connectivity.
+            if (local.hasInstalledOwner()) localOverride.set(true)
+            val update = {
+                val installed = local.hasInstalledOwner()
+                MapLibre.setConnected(if (installed) true else null)
+                localOverride.set(installed)
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) update()
+            else handler.post { update() }
+        }
+        offlineRouter = OfflineMapHttpRouter(ordinary, local) {
+            !localOverride.get() || runCatching {
+                @Suppress("DEPRECATION")
+                (app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
+                    .activeNetworkInfo?.isConnected == true
+            }.getOrDefault(false)
+        }
         HttpRequestUtil.setOkHttpClient(offlineRouter)
         HttpRequestUtil.setLogEnabled(false)
         HttpRequestUtil.setPrintRequestUrlOnFailure(false)

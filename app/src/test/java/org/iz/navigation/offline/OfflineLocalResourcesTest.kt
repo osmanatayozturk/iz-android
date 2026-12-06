@@ -16,6 +16,26 @@ class OfflineLocalResourcesTest {
     private fun request(path: String = "style.json") =
         Request.Builder().url(OfflineLocalResources.ORIGIN + "/" + id + "/" + path).build()
 
+    @Test fun leaseAvailabilityAndReadCountersSeparateRequestFromCompletedNativeBody() {
+        var changes = 0
+        val local = OfflineLocalResources { changes++ }
+        val old = local.install(id, 1, mapOf("style.json" to entry())) { true }
+        assertTrue(local.hasInstalledOwner())
+        val response = local.newCall(request()).execute()
+        assertEquals(OfflineLocalReadCounts(1, 0), local.readCounts()[OfflineLocalRole.STYLE])
+        response.use { assertArrayEquals(style, it.body!!.bytes()) }
+        assertEquals(OfflineLocalReadCounts(1, 1), local.readCounts()[OfflineLocalRole.STYLE])
+        old.close()
+        assertFalse(local.hasInstalledOwner())
+        val fresh = local.install(id, 2, mapOf("style.json" to entry())) { true }
+        old.close()
+        assertEquals("Retired lease must not restore connectivity under a new owner", 3, changes)
+        assertTrue(local.readCounts().isEmpty())
+        fresh.close()
+        assertEquals(4, changes)
+        assertFalse(local.hasInstalledOwner())
+    }
+
     @Test fun actualCallReturnsExactPinnedStyleAndGlyphBytesWithoutAnyDelegate() {
         val local = OfflineLocalResources()
         val glyph = byteArrayOf(10, 0)

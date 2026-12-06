@@ -18,13 +18,15 @@ import okio.buffer
 enum class OfflineLocalRole { STYLE, GLYPH, VECTOR }
 data class OfflineLocalResource(val role: OfflineLocalRole, val bytes: ByteArray, val sha256: String)
 data class OfflineLocalFileResource(val role: OfflineLocalRole, val file: File, val bytes: Int, val sha256: String)
+internal data class OfflineLocalReadCounts(val requests: Long = 0, val completedBodies: Long = 0)
 
 /** In-memory pinned local responses for both Native13.6.1 resource paths. Owns no network client. */
-class OfflineLocalResources : Call.Factory {
+class OfflineLocalResources(private val availabilityChanged: () -> Unit = {}) : Call.Factory {
     private class Payload(val role: OfflineLocalRole, val size: Int, val sha256: String, val read: () -> ByteArray)
     private class Owner(val identity: String, val generation: Long,
         val resources: Map<String, Payload>, val current: () -> Boolean) {
         var closed = false
+        val reads = mutableMapOf<OfflineLocalRole, OfflineLocalReadCounts>()
     }
     private var owner: Owner? = null
 
@@ -77,14 +79,19 @@ class OfflineLocalResources : Call.Factory {
         check(owner == null) { "Another local corpus is installed" }
         val installed = Owner(identity, generation, resources.toMap(), isCurrent)
         owner = installed
+        availabilityChanged()
         return AutoCloseable {
             synchronized(this) {
                 installed.closed = true
-                if (owner === installed) owner = null
+                if (owner === installed) { owner = null; availabilityChanged() }
             }
         }
     }
     @Synchronized override fun newCall(request: Request): Call = LocalCall(request, owner)
+    /** Lease presence, including a just-retired owner awaiting close. Never enables ordinary I/O. */
+    @Synchronized internal fun hasInstalledOwner(): Boolean = owner != null
+    /** Bounded counters only; no URLs, coordinates or per-request history. */
+    @Synchronized internal fun readCounts(): Map<OfflineLocalRole, OfflineLocalReadCounts> = owner?.reads?.toMap().orEmpty()
     private fun admitted(value: Owner?): Boolean = synchronized(this) {
         value != null && owner === value && !value.closed && runCatching(value.current).getOrDefault(false)
     }
@@ -113,12 +120,28 @@ class OfflineLocalResources : Call.Factory {
             val path = url.encodedPath.removePrefix(prefix)
             val resource = binding.resources[path] ?: throw IOException("Yerel harita kaynağı bulunamadı.")
             checkCurrent()
+            synchronized(this@OfflineLocalResources) {
+                val prior = binding.reads[resource.role] ?: OfflineLocalReadCounts()
+                binding.reads[resource.role] = prior.copy(requests = prior.requests + 1)
+            }
             val bytes = try { resource.read() } catch (_: Exception) { throw IOException("Yerel harita kaynağı değişti veya okunamadı.") }
             checkCurrent()
             val source = object : ForwardingSource(Buffer().write(bytes)) {
+                private var consumed = 0L
+                private var complete = false
                 override fun read(sink: Buffer, byteCount: Long): Long {
                     checkCurrent()
-                    return super.read(sink, byteCount)
+                    val count = super.read(sink, byteCount)
+                    if (count > 0) consumed += count
+                    if (!complete && consumed == bytes.size.toLong() && (count != 0L || bytes.isNotEmpty())) {
+                        checkCurrent()
+                        synchronized(this@OfflineLocalResources) {
+                            val prior = binding.reads[resource.role] ?: OfflineLocalReadCounts()
+                            binding.reads[resource.role] = prior.copy(completedBodies = prior.completedBodies + 1)
+                        }
+                        complete = true
+                    }
+                    return count
                 }
             }.buffer()
             val body = object : ResponseBody() {

@@ -94,7 +94,9 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
                     state = state.copy(busy = false, retryable = true, diagnostic = diagnostic,
                         message = when (diagnostic.code) {
                             NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
-                            NearbyCode.ND_HTTP_REJECTED -> "Harita servisi yer sorgusunu kabul etmedi."
+                            NearbyCode.ND_HTTP_REJECTED -> if ((diagnostic.httpStatus ?: 0) in 500..599)
+                                "Harita servisi sorguyu tamamlayamadı (HTTP ${diagnostic.httpStatus}). Biraz sonra aynı noktada yeniden dene."
+                            else "Harita servisi yer sorgusunu kabul etmedi."
                             NearbyCode.ND_SERVICE_WAIT -> "Harita servisi yeni bir sorgudan önce beklemeni istiyor."
                             NearbyCode.ND_LOCAL_LIMIT -> "Harita sorgularının kullanım sınırına ulaşıldı."
                             NearbyCode.ND_INVALID_RESPONSE, NearbyCode.ND_MISSING_RESPONSE -> "Harita servisinin yanıtı okunamadı."

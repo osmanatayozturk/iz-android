@@ -17,10 +17,15 @@ import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.integration.MapPlaceCandidate
-import org.iz.navigation.integration.NearbyCode
-import org.iz.navigation.integration.NearbyFailure
 import org.iz.navigation.integration.NearbyFailureException
-import org.iz.navigation.integration.NearbyStage
+import org.iz.navigation.integration.NearbyProbe
+import org.iz.navigation.integration.OsmReadBudget
+import org.iz.navigation.integration.OverpassRead
+import org.iz.navigation.integration.osmEditorNearbyQuery
+import org.iz.navigation.integration.parseOverpassPlaces
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.After
 import org.junit.Rule
@@ -68,14 +73,25 @@ class PlaceInformationDiscoveryUiTest {
     }
     @Test fun httpErrorIsAnnouncedAndRetryReadsTheSamePoint() {
         val requests = mutableListOf<Pair<Double, Double>>()
+        var budget = OsmReadBudget()
+        val reads = OverpassRead({ budget }, { budget = it; true }, { request ->
+            val unavailable = requests.size == 1
+            val json = if (unavailable) "Bad Gateway" else """{"elements":[
+                {"type":"node","id":11,"lat":41.01,"lon":29.01,"tags":{"name":"First synthetic place"}},
+                {"type":"way","id":22,"center":{"lat":41.02,"lon":29.02},"tags":{"name":"Second synthetic place"}}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(if (unavailable) 502 else 200)
+                .message("Fixture").body(json.toResponseBody()).build()
+        })
         show { lat, lon ->
             requests += lat to lon
-            if (requests.size == 1) throw NearbyFailureException(NearbyFailure(
-                NearbyCode.ND_HTTP_REJECTED, NearbyStage.HTTP, httpStatus = 503))
-            listOf(first, second)
+            val probe = NearbyProbe()
+            val json = try {
+                reads.query(osmEditorNearbyQuery(lat, lon, setOf("amenity", "building")), "https://fixture.invalid/api", probe)
+            } catch (e: Exception) { throw NearbyFailureException(probe.failure(e)) }
+            parseOverpassPlaces(json)
         }
         compose.runOnIdle { owner.tap(41.0, 29.0, 17.0) }
-        compose.onNodeWithTag("place-info-discovery-status").assertTextContains("kabul etmedi", substring = true)
+        compose.onNodeWithTag("place-info-discovery-status").assertTextContains("HTTP 502", substring = true)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithTag("place-info-discovery-retry").performScrollTo().assertIsEnabled()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
