@@ -48,6 +48,12 @@ class AuditedOfflineStyle internal constructor(val json: String, val closure: Of
     }
 }
 object OfflineStyleAudit {
+    // Android uses ICU, which requires both literal braces to be escaped outside character classes.
+    private val templateToken = Regex("""\{([^}]+)\}""")
+    private val vectorTemplate = Regex(
+        """https://tiles\.openfreemap\.org/planet/[A-Za-z0-9_-]{1,80}/\{z\}/\{x\}/\{y\}\.pbf"""
+    )
+
     /**
      * fetch must use the active job's bounded Call.Factory. This method itself owns no network
      * client, credentials or SDK. Source URL resolution is a single bounded level, not recursion.
@@ -107,15 +113,15 @@ object OfflineStyleAudit {
         require(values.length() in 1..8)
         for (index in 0 until values.length()) {
             val value = values.getString(index)
-            require(Regex("https://tiles\\.openfreemap\\.org/planet/[A-Za-z0-9_-]{1,80}/\\{z}/\\{x}/\\{y}\\.pbf").matches(value))
+            require(vectorTemplate.matches(value))
             resourceUrl(value, setOf("z", "x", "y"))
         }
     }
     internal fun resourceUrl(value: String, tokens: Set<String>) {
         require(value.length in 1..2000 && !value.contains('\\'))
-        val names = Regex("\\{([^}]+)}").findAll(value).map { it.groupValues[1] }.toSet()
+        val names = templateToken.findAll(value).map { it.groupValues[1] }.toSet()
         require(names.all { it in tokens })
-        val expanded = value.replace(Regex("\\{[^}]+}"), "1")
+        val expanded = templateToken.replace(value, "1")
         require(!expanded.contains('{') && !expanded.contains('}'))
         val url = expanded.toHttpUrl()
         require(url.scheme == "https" && url.host == "tiles.openfreemap.org" && url.port == 443 &&
@@ -148,7 +154,7 @@ object OfflineStyleAudit {
         require(!value.contains('%') || glyph)
         if (names.isNotEmpty() && names != setOf("fontstack", "range")) {
             require(names == setOf("z", "x", "y") &&
-                Regex("https://tiles\\.openfreemap\\.org/planet/[A-Za-z0-9_-]{1,80}/\\{z}/\\{x}/\\{y}\\.pbf").matches(value))
+                vectorTemplate.matches(value))
         }
     }
     internal fun sha256(bytes: ByteArray) =
