@@ -31,7 +31,8 @@ internal fun parseOverpassPlaces(json: String): List<SelectedOsmPlace> = parseOv
 internal fun parseOverpassPlaces(json: String, catalog: OsmPresetCatalog?): List<SelectedOsmPlace> =
     parseOverpassMapCandidates(json, catalog).map { it.place }
 
-internal fun parseOverpassMapCandidates(json: String, catalog: OsmPresetCatalog? = null): List<MapPlaceCandidate> {
+internal fun parseOverpassMapCandidates(json: String, catalog: OsmPresetCatalog? = null,
+    cachedInformationOnly: Boolean = false): List<MapPlaceCandidate> {
     if (json.toByteArray(Charsets.UTF_8).size > 512_000) throw NearbyResponseException(
         NearbyFailure(NearbyCode.ND_RESPONSE_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.RESPONSE_BYTES)), "OSM yanıtı boyut sınırını aştı.")
     val root = JSONObject(json)
@@ -42,7 +43,14 @@ internal fun parseOverpassMapCandidates(json: String, catalog: OsmPresetCatalog?
         NearbyFailure(NearbyCode.ND_OBJECT_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.OBJECT_COUNT)), "Bu bölgede çok fazla OSM nesnesi var.")
     return (0 until array.length()).mapNotNull { index ->
         val item = array.optJSONObject(index) ?: return@mapNotNull null
-        val ref = osmRef(item.optString("type"), item.optLong("id")) ?: return@mapNotNull null
+        val id = if (cachedInformationOnly) {
+            when (val rawId = item.opt("id")) {
+                is Int -> rawId.toLong()
+                is Long -> rawId
+                else -> return@mapNotNull null
+            }
+        } else item.optLong("id")
+        val ref = osmRef(item.optString("type"), id) ?: return@mapNotNull null
         val location = if (ref.type == OsmType.NODE) item else item.optJSONObject("center") ?: return@mapNotNull null
         val latitude = location.optDouble("lat", Double.NaN)
         val longitude = location.optDouble("lon", Double.NaN)
@@ -51,10 +59,16 @@ internal fun parseOverpassMapCandidates(json: String, catalog: OsmPresetCatalog?
         val tags = jsonTags.keys().asSequence().associateWith { key ->
             requireNotNull(jsonTags.opt(key) as? String) { "OSM etiketi doğrulanamadı." }
         }
+        val cachedKind = if (cachedInformationOnly)
+            nearbyCachedKind(tags, ref.type) ?: return@mapNotNull null else null
         val geometry = if (ref.type == OsmType.NODE) OsmPresetGeometry.POINT else OsmPresetGeometry.AREA
         val definition = catalog?.identify(tags, geometry)?.firstOrNull()
-        val typeLabel = definition?.name
+        val typeLabel = when (cachedKind) {
+            NearbyCachedKind.BUILDING -> "Bina"
+            NearbyCachedKind.VENUE -> definition?.name?.takeUnless { tags["building"] != null } ?: "OSM yeri"
+            null -> definition?.name
             ?: if (!tags["building"].isNullOrBlank()) "Bina" else "OSM yeri"
+        }
         val name = listOf("name:tr", "name", "brand").firstNotNullOfOrNull { tags[it]?.takeIf(String::isNotBlank) }
             ?: definition?.name
             ?: listOf("amenity", "shop", "tourism", "leisure", "office", "craft", "historic")

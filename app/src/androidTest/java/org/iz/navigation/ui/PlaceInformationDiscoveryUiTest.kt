@@ -17,12 +17,16 @@ import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.integration.MapPlaceCandidate
+import org.iz.navigation.integration.NearbyCode
+import org.iz.navigation.integration.NearbyFailure
 import org.iz.navigation.integration.NearbyFailureException
 import org.iz.navigation.integration.NearbyProbe
+import org.iz.navigation.integration.NearbyStage
 import org.iz.navigation.integration.OsmReadBudget
 import org.iz.navigation.integration.OverpassRead
 import org.iz.navigation.integration.osmEditorNearbyQuery
 import org.iz.navigation.integration.parseOverpassPlaces
+import org.iz.navigation.integration.recoverNearbyInformationFromCache
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -45,16 +49,100 @@ class PlaceInformationDiscoveryUiTest {
     private val pending = mutableListOf<CompletableDeferred<Unit>>()
     @After fun releaseIgnoredCancellation() { pending.forEach { it.complete(Unit) } }
     private fun deferred() = CompletableDeferred<Unit>().also { pending += it }
-    private fun show(nearby: suspend (Double, Double) -> List<SelectedOsmPlace>) {
+    private fun show(nearby: suspend (Double, Double) -> List<SelectedOsmPlace>) =
+        showCandidates { lat, lon ->
+            nearby(lat, lon).map { MapPlaceCandidate(it, if (it.osmRef?.type == OsmType.NODE) "OSM yeri" else "Bina") }
+        }
+
+    private fun showCandidates(informationAt: (suspend (Double, Double) -> List<MapPlaceCandidate>)? = null,
+        nearby: suspend (Double, Double) -> List<MapPlaceCandidate>) {
         compose.setContent { IzTheme {
             val scope = rememberCoroutineScope()
-            owner = remember { PlaceInformationDiscoveryOwner(scope, { lat, lon -> nearby(lat, lon).map {
-                MapPlaceCandidate(it, if (it.osmRef?.type == OsmType.NODE) "OSM yeri" else "Bina")
-            } }, { selected += it },
-                identity = { screen.value to endpoint.value }) }
+            owner = remember { PlaceInformationDiscoveryOwner(scope, nearby, { selected += it },
+                identity = { screen.value to endpoint.value }, informationAt = informationAt) }
             Text("Synthetic discovery host")
             PlaceInformationDiscoveryContent(owner)
         } }
+    }
+
+    @Test fun nominatimNeedsConsentAndAReplacementTapDiscardsItsLateCandidate() {
+        val firstTap = 41.0 to 29.0
+        val nextTap = 41.001 to 29.001
+        val late = deferred()
+        val primary = mutableListOf<Pair<Double, Double>>()
+        val secondary = mutableListOf<Pair<Double, Double>>()
+        val accepted = second.copy(latitude = 41.00104, longitude = 29.00104, osmRef = OsmRef(OsmType.NODE, 22))
+        showCandidates(informationAt = { lat, lon ->
+            secondary += lat to lon
+            if ((lat to lon) == firstTap) {
+                withContext(NonCancellable) { late.await() }
+                listOf(MapPlaceCandidate(first, "Kafe"))
+            } else listOf(MapPlaceCandidate(accepted, "Kafe"))
+        }) { lat, lon ->
+            primary += lat to lon
+            throw NearbyFailureException(NearbyFailure(NearbyCode.ND_HTTP_REJECTED, NearbyStage.HTTP, 502))
+        }
+
+        val alternative = compose.onNodeWithTag("place-info-search-nominatim")
+        compose.runOnIdle { owner.tap(firstTap.first, firstTap.second, 17.0) }
+        compose.onNodeWithTag("place-info-discovery-status").assertTextContains("HTTP 502", substring = true)
+        compose.onNodeWithTag("place-info-nominatim-disclosure").performScrollTo()
+            .assertTextContains("yuvarlanmış koordinatları", substring = true)
+        compose.runOnIdle { assertTrue(secondary.isEmpty()); assertTrue(selected.isEmpty()) }
+        alternative.performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(firstTap), secondary.toList())
+            owner.tap(nextTap.first, nextTap.second, 17.0)
+            late.complete(Unit)
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(firstTap, nextTap), primary.toList())
+            assertEquals(listOf(firstTap), secondary.toList())
+            assertTrue(owner.state.visibleCandidates.isEmpty())
+            assertTrue(selected.isEmpty())
+        }
+
+        alternative.performScrollTo().assertIsEnabled().performClick()
+        val choice = compose.onNodeWithTag("place-info-discovery-choice-0")
+        choice.assertTextContains(accepted.name).assertIsNotSelected()
+        compose.onNodeWithTag("place-info-open-information").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf(firstTap, nextTap), secondary.toList()); assertTrue(selected.isEmpty()) }
+        choice.performScrollTo().performClick()
+        compose.onNodeWithTag("place-info-open-information").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(accepted), selected.toList()) }
+    }
+
+    @Test fun singleRecoveredVenueNeedsAnExplicitChoiceAndKeepsItsOsmIdentity() {
+        val latitude = 41.0
+        val longitude = 29.0
+        val recovered = first.copy(latitude = 41.0001, longitude = longitude)
+        val distant = second.copy(latitude = 41.0008, longitude = longitude)
+        val readCells = mutableListOf<Pair<Double, Double>>()
+        showCandidates(informationAt = { _, _ -> error("A usable nearby candidate needs no secondary request") }) { lat, lon ->
+            recoverNearbyInformationFromCache(lat, lon) { cellLat, cellLon ->
+                readCells += cellLat to cellLon
+                if (cellLat == recovered.latitude && cellLon == recovered.longitude) {
+                    listOf(MapPlaceCandidate(recovered, "Kafe"), MapPlaceCandidate(distant, "Kafe"))
+                } else emptyList()
+            }
+        }
+
+        compose.runOnIdle { owner.tap(latitude, longitude, 17.0) }
+        val choice = compose.onNodeWithTag("place-info-discovery-choice-0")
+        choice.assertTextContains(recovered.name).assertIsNotSelected()
+        compose.onNodeWithTag("place-info-discovery-choice-1").assertDoesNotExist()
+        compose.onNodeWithTag("place-info-search-nominatim").assertDoesNotExist()
+        compose.onNodeWithTag("place-info-open-information").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertTrue(selected.isEmpty())
+            assertTrue(owner.state.visibleCandidates.single().requiresConfirmation)
+            assertEquals(9, readCells.distinct().size)
+        }
+
+        choice.performClick().assertIsSelected()
+        compose.runOnIdle { assertTrue(selected.isEmpty()) }
+        compose.onNodeWithTag("place-info-open-information").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(recovered), selected.toList()) }
     }
     @Test fun explicitRasterTapDiscoversRealChoicesAndOpensOnlyTheChosenObjectOnce() {
         var reads = 0

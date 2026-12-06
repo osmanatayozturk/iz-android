@@ -1,5 +1,6 @@
 package org.iz.navigation.integration
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -16,15 +17,43 @@ internal class DirectionsPlaceSearch(
     private val nominatim: NominatimSearch,
     private val nearby: PartialNameOverpassSearch,
 ) {
-    suspend fun search(query: String, location: suspend () -> WeatherCoordinate?): List<SelectedOsmPlace> {
+    suspend fun search(query: String, location: suspend () -> WeatherCoordinate?): List<SelectedOsmPlace> =
+        search(query, null, location)
+
+    suspend fun search(
+        query: String,
+        onDiagnostic: ((DirectionsSearchDiagnostic) -> Unit)?,
+        location: suspend () -> WeatherCoordinate?,
+    ): List<SelectedOsmPlace> {
+        val probe = onDiagnostic?.let { DirectionsSearchProbe() }
+        val result = try {
+            resolve(query, probe, location)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            coroutineContext.ensureActive()
+            if (probe != null) onDiagnostic?.invoke(probe.snapshot(DirectionsSearchResult.FAILED, 0))
+            throw failure
+        }
+        coroutineContext.ensureActive()
+        if (probe != null) {
+            val kind = if (result.isEmpty()) DirectionsSearchResult.EMPTY else DirectionsSearchResult.RESULTS
+            onDiagnostic?.invoke(probe.snapshot(kind, result.size))
+        }
+        return result
+    }
+
+    private suspend fun resolve(query: String, probe: DirectionsSearchProbe?, location: suspend () -> WeatherCoordinate?): List<SelectedOsmPlace> {
         coroutineContext.ensureActive()
         val normalized = normalizeNominatimQuery(query)
         if (normalized.length < 2) return emptyList()
         val origin = location()
         val box = origin?.let(DirectionsViewbox::around)
+        probe?.hasLocation = origin != null
+        probe?.hasViewbox = box != null
         return withContext(Dispatchers.IO) {
-            val places = nominatim.searchForDirections(normalized, box) {
-                if (box == null) emptyList() else nearby.search(normalized, box)
+            val places = nominatim.searchForDirections(normalized, box, probe) {
+                if (box == null) emptyList() else nearby.search(normalized, box, probe?.start(DirectionsSearchService.OVERPASS))
             }
             coroutineContext.ensureActive()
             rankDirectionsPlaces(places, origin).take(20)

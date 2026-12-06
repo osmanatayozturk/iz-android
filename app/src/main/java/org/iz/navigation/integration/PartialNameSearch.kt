@@ -18,12 +18,20 @@ internal val partialNameTags = listOf("name", "name:tr", "short_name", "alt_name
 internal class PartialNameMatcher(query: String) {
     private val words = tokens(normalizeNominatimQuery(query))
     val canSearchNearby = query.count(Char::isLetterOrDigit) >= 3 && words.isNotEmpty()
+    val isSingleToken = words.size == 1
 
     fun matches(name: String) = matches(tokens(name), words)
 
     fun matchesWithoutLocalBias(name: String) = matches(tokens(name), words, allowStandaloneInitials = true)
 
     fun matchesExactly(name: String) = words.isNotEmpty() && tokens(name) == words
+
+    fun matchesWholeTokens(name: String): Boolean {
+        val candidate = tokens(name)
+        return words.isNotEmpty() && (0..(candidate.size - words.size)).any { start ->
+            words.indices.all { index -> candidate[start + index] == words[index] }
+        }
+    }
 
     fun matchesNearbyName(name: String): Boolean {
         val candidate = tokens(name)
@@ -101,7 +109,7 @@ internal class PartialNameOverpassSearch(
     private val writeCache: (String, String) -> Unit,
     private val execute: suspend (query: String, endpoint: String) -> String,
 ) {
-    suspend fun search(query: String, box: DirectionsViewbox): List<SelectedOsmPlace> = mutex.withLock {
+    suspend fun search(query: String, box: DirectionsViewbox, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> = mutex.withLock {
         val context = coroutineContext
         val matcher = PartialNameMatcher(query)
         if (!matcher.canSearchNearby) return@withLock emptyList()
@@ -112,26 +120,32 @@ internal class PartialNameOverpassSearch(
         }
         checkCurrent()
         val key = "directions-partial:v2:$configured:${normalizeNominatimQuery(query)}:${box.value}"
-        val cached = readCached(key)?.let { json -> runCatching { parsePartialNamePlaces(json, matcher) }.getOrNull() }
+        val cached = readCached(key)?.let { json -> runCatching { parsePartialNamePage(json, matcher) }.getOrNull() }
         checkCurrent()
         val json = if (cached == null) execute(matcher.overpassQuery(box), configured) else null
         checkCurrent()
-        val places = cached ?: parsePartialNamePlaces(requireNotNull(json), matcher)
+        val page = cached ?: parsePartialNamePage(requireNotNull(json), matcher)
         checkCurrent()
         if (json != null) writeCache(key, json)
         checkCurrent()
-        places
+        diagnostic?.complete(cached != null, page.rawCount, page.places.size)
+        page.places
     }
 }
 
-internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): List<SelectedOsmPlace> {
+internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): List<SelectedOsmPlace> =
+    parsePartialNamePage(json, matcher).places
+
+private data class PartialNamePage(val places: List<SelectedOsmPlace>, val rawCount: Int)
+
+private fun parsePartialNamePage(json: String, matcher: PartialNameMatcher): PartialNamePage {
     require(json.toByteArray(Charsets.UTF_8).size <= 512_000)
     val root = JSONObject(json)
     require(!root.has("remark") || root.opt("remark") == "") { "Harita sorgusu tamamlanamadı." }
     require(!root.has("error") && !root.has("errors")) { "Harita sorgusu tamamlanamadı." }
     val elements = requireNotNull(root.optJSONArray("elements")) { "Harita yanıtı eksik." }
     require(elements.length() <= 50) { "Harita yanıtı aday sınırını aştı." }
-    return (0 until elements.length()).mapNotNull { index ->
+    val places = (0 until elements.length()).mapNotNull { index ->
         val item = elements.getJSONObject(index)
         val type = when (item.getString("type")) {
             "node" -> OsmType.NODE; "way" -> OsmType.WAY; "relation" -> OsmType.RELATION
@@ -156,4 +170,5 @@ internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): 
             tag("addr:city"), tag("addr:province")).joinToString(", ").takeIf(String::isNotBlank)
         SelectedOsmPlace(name, lat, lon, OsmRef(type, id), address)
     }
+    return PartialNamePage(places, elements.length())
 }

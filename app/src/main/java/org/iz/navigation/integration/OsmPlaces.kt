@@ -105,8 +105,29 @@ class OsmPlaces(context: Context) {
         location: suspend () -> WeatherCoordinate?,
     ): List<SelectedOsmPlace> = directionsSearch.search(query, location)
 
+    internal suspend fun searchForDirections(
+        query: String,
+        onDiagnostic: (DirectionsSearchDiagnostic) -> Unit,
+        location: suspend () -> WeatherCoordinate?,
+    ): List<SelectedOsmPlace> = directionsSearch.search(query, onDiagnostic, location)
+
     suspend fun nearby(latitude: Double, longitude: Double): List<SelectedOsmPlace> =
         nearbyCandidates(latitude, longitude).map { it.place }
+
+    /** Local recovery only. The existing Overpass lookup remains a separate operation. */
+    internal suspend fun nearbyInformationCachedCandidates(latitude: Double, longitude: Double): List<MapPlaceCandidate> =
+        withContext(Dispatchers.IO) {
+            require(validCoordinate(latitude, longitude)) { "Geçersiz harita koordinatı." }
+            val services = settings.read()
+            recoverNearbyInformationFromCache(latitude, longitude) { lat, lon ->
+                val key = nearbyPlaceCacheKey(OsmPresetCatalog.BUNDLED_SHA256, services.overpass, lat, lon)
+                cachedJson(key, NEARBY_PLACE_CACHE_AGE_MS)?.let { raw ->
+                    runCatching { parseOverpassMapCandidates(raw, editorCatalog, cachedInformationOnly = true) }.getOrNull()
+                }.orEmpty()
+            }.also {
+                if (settings.read() != services) throw kotlinx.coroutines.CancellationException("Harita servisi değişti.")
+            }
+        }
 
     internal suspend fun nearbyCandidates(latitude: Double, longitude: Double): List<MapPlaceCandidate> = withContext(Dispatchers.IO) {
         require(validCoordinate(latitude, longitude)) { "Geçersiz harita koordinatı." }
@@ -115,10 +136,8 @@ class OsmPlaces(context: Context) {
             overpassLock.withLock {
                 val endpoint = settings.read().overpass
                 // A ten metre cache cell prevents repeated taps on the same visible POI from re-querying.
-                val lat = String.format(Locale.US, "%.4f", latitude)
-                val lon = String.format(Locale.US, "%.4f", longitude)
-                val key = "nearby:editor-v2:${OsmPresetCatalog.BUNDLED_SHA256}:$endpoint:$lat:$lon"
-                val cached = cachedJson(key, 600_000)?.let { runCatching {
+                val key = nearbyPlaceCacheKey(OsmPresetCatalog.BUNDLED_SHA256, endpoint, latitude, longitude)
+                val cached = cachedJson(key, NEARBY_PLACE_CACHE_AGE_MS)?.let { runCatching {
                     probe.stage = NearbyStage.CATALOGUE
                     val catalog = editorCatalog
                     probe.stage = NearbyStage.PARSER

@@ -122,6 +122,7 @@ internal fun QuickDirectionsDialog(
     sharedPreview: Boolean = false,
     configuration: () -> String = { "" },
     onSharedText: ((String) -> Unit)? = null,
+    searchWithDiagnostics: SearchWithDiagnostics? = null,
     previewMap: @Composable (PlannedRoute) -> Unit = { route ->
         WeatherRouteMap(route, null, Modifier.fillMaxSize(), expandable = false, stops = route.stops)
     },
@@ -133,12 +134,14 @@ internal fun QuickDirectionsDialog(
     val entryCurrent by rememberUpdatedState(stillOnEntry)
     val currentSearchOrigin by rememberUpdatedState(searchOrigin)
     val currentConfiguration by rememberUpdatedState(configuration)
-    val search = remember(context, scope, searchPlaces) {
-        val service by lazy { OsmPlaces(context) }
-        val submit: suspend (String) -> List<SelectedOsmPlace> = searchPlaces ?: { query ->
-            service.searchForDirections(query, currentSearchOrigin)
+    val search = remember(context, scope, searchPlaces, searchWithDiagnostics) {
+        if (searchPlaces != null) OsmSearchController(scope, "", searchPlaces)
+        else {
+            val service by lazy { OsmPlaces(context) }
+            OsmSearchController.withDiagnostics(scope, "", searchWithDiagnostics ?: { query, diagnostic ->
+                service.searchForDirections(query, diagnostic) { currentSearchOrigin() }
+            })
         }
-        OsmSearchController(scope, "", submit)
     }
     val results by search.state.collectAsStateWithLifecycle()
     val nav by navigationState.collectAsStateWithLifecycle()
@@ -380,6 +383,11 @@ private fun QuickDestinationPicker(state: OsmSearchUiState, places: List<Place>,
         if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error) } }
         if (state.searched && state.results.isEmpty()) item { Text("Yer bulunamadı. Başka bir ad veya adres dene.") }
+        state.diagnostic?.let { diagnostic ->
+            item(key = "search-diagnostic-${state.submissionId}") {
+                SearchDiagnosticDetails(diagnostic, state.submissionId, "quick-search")
+            }
+        }
         items(state.results) { place ->
             CommonPlaceResult(place) { choose(quickStop(it.name, it.latitude, it.longitude)) }
         }

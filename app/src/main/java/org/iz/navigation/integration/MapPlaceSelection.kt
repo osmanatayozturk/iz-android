@@ -6,7 +6,8 @@ import org.iz.navigation.weather.WeatherEngine
 
 /** Transient discovery/display data only; never saved or used as editing geometry. */
 internal data class MapPlaceCandidate(val place: SelectedOsmPlace, val typeLabel: String,
-    val distanceMeters: Double = 0.0, val outline: MapPlaceOutline? = null)
+    val distanceMeters: Double = 0.0, val outline: MapPlaceOutline? = null,
+    val requiresConfirmation: Boolean = false)
 internal data class RankedMapCandidates(val candidates: List<MapPlaceCandidate>, val capped: Boolean)
 
 internal fun rankMapCandidates(found: List<MapPlaceCandidate>, latitude: Double, longitude: Double): RankedMapCandidates {

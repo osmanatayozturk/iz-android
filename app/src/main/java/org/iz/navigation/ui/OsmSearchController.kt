@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.iz.navigation.data.SelectedOsmPlace
+import org.iz.navigation.integration.DirectionsSearchDiagnostic
 import org.iz.navigation.integration.OsmServiceException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -20,14 +21,24 @@ internal data class OsmSearchUiState(
     val busy: Boolean = false,
     val searched: Boolean = false,
     val error: String? = null,
+    val diagnostic: DirectionsSearchDiagnostic? = null,
+    val submissionId: Long = 0,
 )
 
 /** Dialog UI scope only. An edit invalidates responses even if the same text is entered again. */
-internal class OsmSearchController(
+internal class OsmSearchController private constructor(
     private val scope: CoroutineScope,
     initialQuery: String,
-    private val search: suspend (String) -> List<SelectedOsmPlace>,
+    private val search: SearchWithDiagnostics,
 ) {
+    constructor(scope: CoroutineScope, initialQuery: String, search: suspend (String) -> List<SelectedOsmPlace>) :
+        this(scope, initialQuery, { query, _ -> search(query) })
+
+    companion object {
+        fun withDiagnostics(scope: CoroutineScope, initialQuery: String, search: SearchWithDiagnostics) =
+            OsmSearchController(scope, initialQuery, search)
+    }
+
     private val mutable = MutableStateFlow(OsmSearchUiState(initialQuery))
     val state = mutable.asStateFlow()
     private var generation = 0L
@@ -43,18 +54,19 @@ internal class OsmSearchController(
         if (mutable.value.query.isBlank() || mutable.value.busy) return
         val request = ++generation
         val submitted = mutable.value.query.trim()
-        mutable.value = OsmSearchUiState(mutable.value.query, busy = true)
+        mutable.value = OsmSearchUiState(mutable.value.query, busy = true, submissionId = request)
         job = scope.launch(start = CoroutineStart.LAZY) {
+            var diagnostic: DirectionsSearchDiagnostic? = null
             try {
-                val results = search(submitted)
+                val results = search(submitted) { diagnostic = it }
                 if (request == generation && isActive) {
-                    mutable.value = mutable.value.copy(results = results, searched = true)
+                    mutable.value = mutable.value.copy(results = results, searched = true, diagnostic = diagnostic)
                 }
             }
             catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 if (request == generation && isActive) {
-                    mutable.value = mutable.value.copy(error = searchErrorMessage(failure))
+                    mutable.value = mutable.value.copy(error = searchErrorMessage(failure), diagnostic = diagnostic)
                 }
             }
             finally {
@@ -75,6 +87,9 @@ internal class OsmSearchController(
         job = null
     }
 }
+
+internal typealias SearchWithDiagnostics =
+    suspend (String, (DirectionsSearchDiagnostic) -> Unit) -> List<SelectedOsmPlace>
 
 // Only this screen's existing controlled exception contracts may supply a specific UI message.
 // Return local literals/reconstructed numeric codes; never forward arbitrary diagnostic text.

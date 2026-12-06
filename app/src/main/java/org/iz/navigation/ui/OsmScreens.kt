@@ -58,20 +58,21 @@ internal fun OsmSearchDialog(
     onSelect: (SelectedOsmPlace) -> Unit,
     initialQuery: String = "",
     searchPlaces: (suspend (String) -> List<SelectedOsmPlace>)? = null,
+    searchWithDiagnostics: SearchWithDiagnostics? = null,
 ) {
     val context = LocalContext.current
-    val search = searchPlaces ?: remember(context) {
-        val service = OsmPlaces(context)
-        val action: suspend (String) -> List<SelectedOsmPlace> = { query ->
-            service.searchForDirections(query) {
-                (context.applicationContext as? org.iz.navigation.IzApplication)?.navigation?.quickSearchCoordinate()
-            }
-        }
-        action
-    }
     val scope = rememberCoroutineScope()
-    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
-    val controller = remember(scope, search, initialQuery) { OsmSearchController(scope, query, search) }
+    val controller = remember(context, scope, searchPlaces, searchWithDiagnostics, initialQuery) {
+        if (searchPlaces != null) OsmSearchController(scope, initialQuery, searchPlaces)
+        else {
+            val service by lazy { OsmPlaces(context) }
+            OsmSearchController.withDiagnostics(scope, initialQuery, searchWithDiagnostics ?: { submitted, diagnostic ->
+                service.searchForDirections(submitted, diagnostic) {
+                    (context.applicationContext as? org.iz.navigation.IzApplication)?.navigation?.quickSearchCoordinate()
+                }
+            })
+        }
+    }
     val searchState by controller.state.collectAsStateWithLifecycle()
     val results = searchState.results
     val busy = searchState.busy
@@ -104,12 +105,15 @@ internal fun OsmSearchDialog(
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
                             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("osm-search-content"),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                CommonPlaceQuery(searchState.query, busy, { query = it; controller.edit(it) },
+                                CommonPlaceQuery(searchState.query, busy, controller::edit,
                                     controller::submit, "osm-search")
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("osm-search-progress"))
                                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("osm-search-error")) }
                                 if (searched && results.isEmpty() && !busy && error == null) Text("Yer bulunamadı. Haritadan bir nokta seçebilirsin.",
                                     modifier = Modifier.testTag("osm-search-empty"))
+                                searchState.diagnostic?.let {
+                                    SearchDiagnosticDetails(it, searchState.submissionId, "osm-search")
+                                }
                                 LazyColumn(Modifier.heightIn(max = 320.dp).testTag("osm-search-results"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(results) { place -> CommonPlaceResult(place, onSelect) }
                                 }

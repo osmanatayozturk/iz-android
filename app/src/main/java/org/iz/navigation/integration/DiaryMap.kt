@@ -127,8 +127,8 @@ private fun DiaryMapContent(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentJourneyId by rememberUpdatedState(journeyId)
     val discovery = remember(scope, service, journeyId) {
-        org.iz.navigation.ui.PlaceInformationDiscoveryOwner(scope, service::nearbyCandidates,
-            { chooseOsmPlace?.invoke(it) }, identity = { currentJourneyId to settings.read().overpass },
+        org.iz.navigation.ui.PlaceInformationDiscoveryOwner(scope, { lat, lon -> service.nearbyInformationCachedCandidates(lat, lon).ifEmpty { service.nearbyCandidates(lat, lon) } },
+            { chooseOsmPlace?.invoke(it) }, identity = { currentJourneyId to settings.read() },
             stillCurrent = { !previewMode && currentJourneyId == journeyId && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
             outline = { service.selectedOutline(requireNotNull(it.place.osmRef)) })
     }
