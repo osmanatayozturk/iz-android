@@ -12,6 +12,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.weather.WeatherCoordinate
 import org.iz.navigation.ui.OsmSearchController
@@ -32,15 +33,17 @@ class DirectionsPartialSearchTest {
     private val origin = WeatherCoordinate(39.93, 32.85)
 
     @Test fun unrelatedHungarianPrimaryUsesOneNearbyRequestForOriginalQuery() = runTest {
-        val f = fixture(saved("tobb-primary"), saved("tobb-nearby"))
+        val f = fixture(saved("tobb-primary"))
+        f.overpassRows = rows(saved("tobb-nearby"))
         val result = f.search("TOBB ET")
-        assertEquals(listOf(900000003L, 61403953L), result.map { it.osmRef!!.id })
+        assertEquals(listOf(900000003L, 61403953L), result.take(2).map { it.osmRef!!.id })
+        assertEquals(setOf(900000001L, 900000002L), result.drop(2).map { it.osmRef!!.id }.toSet())
         val university = result.single { it.osmRef!!.id == 61403953L }
         assertEquals(OsmType.WAY, university.osmRef!!.type)
         assertEquals("TOBB Ekonomi ve Teknoloji Üniversitesi", university.name)
         assertEquals("Söğütözü Caddesi 43", university.displayName)
         assertEquals(WeatherCoordinate(39.921, 32.798), WeatherCoordinate(university.latitude, university.longitude))
-        assertEquals("University and hospital remain separate", 2, result.map { it.osmRef }.distinct().size)
+        assertEquals("Both sets retain separate OSM identities", 4, result.map { it.osmRef }.distinct().size)
         assertEquals(listOf("GET", "POST"), f.requests.map { it.method })
         assertEquals("TOBB ET", f.requests.first().url.queryParameter("q"))
         assertEquals("32.65,40.10,33.15,39.70", f.requests.first().url.queryParameter("viewbox"))
@@ -50,8 +53,30 @@ class DirectionsPartialSearchTest {
         assertTrue(f.budget.bytes > 0)
     }
 
+    @Test fun shortVenueNameUsesTheRemainingRequestWithOrWithoutGps() = runTest {
+        for (location in listOf(null, origin)) {
+            val f = fixture()
+            f.compoundPages["Keçiören Hamamı"] = primary("Keçiören Hamamı", 14170085798L)
+            val places = f.search("Keçiören Hamam", location)
+            assertEquals(listOf(14170085798L), places.map { it.osmRef?.id })
+            assertEquals(listOf("Keçiören Hamam", "Keçiören Hamamı"), f.requests.map { it.url.queryParameter("q") })
+            assertEquals(f.requests.first().url.queryParameter("viewbox"), f.requests.last().url.queryParameter("viewbox"))
+            assertTrue(location != null || f.requests.none { it.url.queryParameter("viewbox") != null })
+            assertEquals(places, f.search("Keçiören Hamam", location))
+            assertEquals(2, f.requests.size)
+        }
+    }
+
+    @Test fun weakOriginalKeepsItsPlaceBehindVerifiedCompoundAndWrongQualifierIsRejected() = runTest {
+        val f = fixture(primary("Başka Yer", 12))
+        f.compoundPages["Örnek Parkı"] = nominatimRows(primary("Örnek Parkı", 21), primary("Başka Parkı", 22))
+        assertEquals(listOf(21L, 12L), f.search("Örnek Park", null).map { it.osmRef?.id })
+        assertEquals(2, f.requests.size)
+    }
+
     @Test fun emptyPrimaryFindsRequiredHamamWithTurkishDiacriticsAndNoAddress() = runTest {
-        val f = fixture(secondary = saved("hamam-nearby"))
+        val f = fixture()
+        f.overpassRows = rows(saved("hamam-nearby"))
         val place = f.search("Kecioren Hama").single()
         assertEquals(14170085798L, place.osmRef!!.id)
         assertEquals(OsmType.NODE, place.osmRef!!.type)
@@ -60,26 +85,129 @@ class DirectionsPartialSearchTest {
         assertEquals(2, f.requests.size)
     }
 
-    @Test fun qualifiedShortNameUsesOneCompoundRequestAndKeepsOnlyVerifiedMatchesAheadOfFirstPage() = runTest {
-        for (location in listOf(null, origin)) {
-            for (weakFirst in listOf(false, true)) {
-                val f = fixture(if (weakFirst) primary("Keçiören Hamamlar", 7) else "[]")
-                val response = JSONArray()
-                    .put(JSONArray(primary("Başka Hamamı", 8)).getJSONObject(0))
-                    .put(JSONArray(primary("Keçiören Hamamı", 14170085798L)).getJSONObject(0))
-                    .put(JSONObject().put("name", "Keçiören Hamamı").put("lat", 39.9).put("lon", 32.8))
-                f.pagesByQuery["Keçiören Hamamı"] = response.toString()
-                val found = f.search("Keçiören Hamam", location)
-                val expected = if (weakFirst) listOf(14170085798L, 7L) else listOf(14170085798L)
-                assertEquals(expected, found.map { it.osmRef?.id })
-                assertEquals(OsmType.NODE, found.first().osmRef?.type)
-                assertEquals(listOf("Keçiören Hamam", "Keçiören Hamamı"), f.requests.map { it.url.queryParameter("q") })
-                assertTrue(f.requests.all { it.method == "GET" })
-                assertEquals(location != null, f.requests.first().url.queryParameter("viewbox") != null)
-                assertEquals(f.requests.first().url.queryParameter("viewbox"), f.requests.last().url.queryParameter("viewbox"))
-                assertEquals(found, f.search("Keçiören Hamam", location))
-                assertEquals(2, f.requests.size)
-            }
+    @Test fun overpassServerCapCannotBeFilledByScatteredInitials() = runTest {
+        val f = fixture()
+        val noise = (1L..75L).map { candidate(it, "Grand Ankara Bistro Otel " + it) } +
+            (76L..125L).map { candidate(it, "Izgabo " + it) }
+        val gabo = candidate(11011451353L, "Gabo Kitchen Ankara", lat = 39.923, lon = 32.835)
+        f.overpassRows = (noise + gabo).map { JSONObject(it) }
+        val oldGuess = Regex("(g|G|ğ|Ğ).*(a|A|â|Â).*b.*(o|O|ö|Ö)", RegexOption.IGNORE_CASE)
+        val oldFirstFifty = f.overpassRows.orEmpty().filter {
+            oldGuess.containsMatchIn(it.getJSONObject("tags").getString("name"))
+        }.take(50)
+        assertEquals(50, oldFirstFifty.size)
+        assertFalse(oldFirstFifty.any { it.getLong("id") == 11011451353L })
+
+        assertEquals(listOf(OsmRef(OsmType.NODE, 11011451353L)), f.searchOverpass("Gabo").map { it.osmRef })
+        assertEquals(listOf("POST"), f.requests.map { it.method })
+        assertEquals(listOf(11011451353L), f.overpassReturnedIds)
+    }
+
+    @Test fun distantGabonPrefixUsesASecondBoundedGetForThePublicGaboTarget() = runTest {
+        val gabon = primary("Gabon", 192793, type = "relation", lat = -.59, lon = 11.61,
+            category = "boundary", tagType = "administrative", addressType = "country")
+        val f = fixture(gabon)
+        f.bounded = nominatimRows(primary("Gabo Kitchen Ankara", 11011451353L),
+            primary("Gabo", 90, lat = 41.0, lon = 29.0), primary("Other", 91))
+        val diagnostics = mutableListOf<DirectionsSearchDiagnostic>()
+        assertEquals(listOf(OsmRef(OsmType.NODE, 11011451353L), OsmRef(OsmType.RELATION, 192793L)),
+            f.search("Gabo", diagnostic = { diagnostics.add(it) }).map { it.osmRef })
+        assertEquals(listOf("GET", "GET"), f.requests.map { it.method })
+        assertEquals(listOf("0", "1"), f.requests.map { it.url.queryParameter("bounded") })
+        assertTrue(f.requests.all { it.url.queryParameter("q") == "Gabo" &&
+            it.url.queryParameter("viewbox") == "32.65,40.10,33.15,39.70" &&
+            it.url.queryParameter("exclude_place_ids") == null })
+        assertEquals(1, f.locations)
+        assertEquals(DirectionsSearchDiagnostic(true, true, listOf(
+            DirectionsSearchAttempt(DirectionsSearchService.NOMINATIM_FIRST, false, 1, 1),
+            DirectionsSearchAttempt(DirectionsSearchService.NOMINATIM_BOUNDED, false, 3, 1),
+        ), DirectionsSearchResult.RESULTS, 2), diagnostics.single())
+
+        f.search("Gabo", diagnostic = { diagnostics.add(it) })
+        assertEquals(2, f.requests.size)
+        assertTrue(diagnostics.last().attempts.all { it.fromCache })
+        assertTrue(diagnostics.first().attempts.none { it.fromCache })
+        assertFalse(diagnostics.last().toString().contains("Gabo"))
+        assertFalse(diagnostics.last().toString().contains("32.65"))
+    }
+
+    @Test fun weakLocalPrefixMergesOnTypeAndIdWithoutEatingAnEqualIdFromAnotherType() = runTest {
+        val first = primary("Gaboza", 11, type = "way")
+        val f = fixture(first)
+        f.bounded = nominatimRows(first, primary("Gabo Kitchen", 11, lat = 39.93, lon = 32.85), first)
+        assertEquals(listOf(OsmRef(OsmType.NODE, 11), OsmRef(OsmType.WAY, 11)), f.search("Gabo").map { it.osmRef })
+        assertEquals(listOf("0", "1"), f.requests.map { it.url.queryParameter("bounded") })
+    }
+
+    @Test fun exactDistantBusinessNameDoesNotSuppressTheNearerLongerName() = runTest {
+        val first = primary("Gabo", 77, lat = 41.0, lon = 29.0, category = "amenity", tagType = "restaurant",
+            display = "Gabo, İstanbul, Türkiye")
+        val f = fixture(first)
+        f.bounded = primary("Gabo Kitchen Ankara", 11011451353L)
+        assertEquals(listOf(11011451353L, 77L), f.search("Gabo").map { it.osmRef!!.id })
+        assertEquals(listOf("0", "1"), f.requests.map { it.url.queryParameter("bounded") })
+    }
+
+    @Test fun unsuccessfulOrCancelledBoundedGetNeverUsesAThirdRequest() = runTest {
+        for (status in listOf(200, 502)) {
+            val f = fixture(primary("Gabon"))
+            f.boundedStatus = status
+            var diagnostic: DirectionsSearchDiagnostic? = null
+            assertEquals(listOf("Gabon"), f.search("Gabo", diagnostic = { diagnostic = it }).map { it.name })
+            assertEquals(listOf("0", "1"), f.requests.map { it.url.queryParameter("bounded") })
+            assertEquals(if (status == 200) 0 else null, requireNotNull(diagnostic).attempts.last().rawCount)
+        }
+        val f = fixture(primary("Gabon"))
+        f.bounded = primary("Gabo Kitchen Ankara", 11011451353L)
+        val owner = Job(coroutineContext[Job])
+        f.afterResponse = { request -> if (request.url.queryParameter("bounded") == "1") owner.cancel() }
+        try {
+            withContext(owner) { f.search("Gabo", diagnostic = { fail("Cancelled diagnostic was published") }) }
+            fail("Bounded result must cancel")
+        } catch (_: CancellationException) { } finally { owner.cancel() }
+        assertEquals(2, f.requests.size)
+        assertEquals(1, f.writes.size)
+    }
+
+    @Test fun exactDistantNameAndExplicitDistantCityKeepNormalContinuation() = runTest {
+        val cases = listOf(
+            "Gabon" to primary("Gabon", 192793, type = "relation", lat = -.59, lon = 11.61,
+                category = "boundary", tagType = "administrative", addressType = "country"),
+            "İstanbul" to primary("İstanbul", 18, lat = 41.0, lon = 29.0, category = "place", tagType = "city"),
+            "Yahya Çavuş, İstanbul" to primary("Yahya Çavuş İlkokulu", 9, type = "way", lat = 41.0, lon = 29.0,
+                display = "Yahya Çavuş İlkokulu, İstanbul, Türkiye"),
+            "Istanbul Yahya Cavus" to primary("Yahya Çavuş İlkokulu", 9, type = "way", lat = 41.0, lon = 29.0,
+                display = "Yahya Çavuş İlkokulu, İstanbul, Türkiye"),
+        )
+        for ((query, body) in cases) {
+            val f = fixture(body)
+            assertEquals(1, f.search(query).size)
+            assertEquals(listOf("GET", "GET"), f.requests.map { it.method })
+            assertEquals(query, f.requests.last().url.queryParameter("q"))
+            assertNotNull(f.requests.last().url.queryParameter("exclude_place_ids"))
+        }
+    }
+
+    @Test fun yahyaCavusAccentedAndPlainQueriesReachTheSameWayAfterRawFiltering() = runTest {
+        for (query in listOf("Yahya Çavuş", "Yahya Cavus")) {
+            val f = fixture()
+            f.overpassRows = listOf(
+                JSONObject(candidate(1, "Yahyaçavuş Parkı")),
+                JSONObject(candidate(363072750L, "Yahya Çavuş İlkokulu")).put("type", "way")
+                    .put("center", JSONObject().put("lat", 39.94).put("lon", 32.86)),
+            )
+            assertEquals(OsmRef(OsmType.WAY, 363072750L), f.search(query).single().osmRef)
+            assertEquals(listOf(1L, 363072750L), f.overpassReturnedIds)
+            assertEquals(listOf("GET", "POST"), f.requests.map { it.method })
+        }
+    }
+
+    @Test fun distantWholeTokenNameCanUseTheBoundedGetForBothYahyaSpellings() = runTest {
+        for (query in listOf("Yahya Çavuş", "Yahya Cavus")) {
+            val f = fixture(primary("Yahya Çavuş", 8, type = "way", lat = 41.0, lon = 29.0))
+            f.bounded = primary("Yahya Çavuş İlkokulu", 363072750L, type = "way")
+            assertEquals(listOf(363072750L, 8L), f.search(query).map { it.osmRef!!.id })
+            assertEquals(listOf("0", "1"), f.requests.map { it.url.queryParameter("bounded") })
         }
     }
 
@@ -116,8 +244,13 @@ class DirectionsPartialSearchTest {
     @Test fun noOriginInvalidWorldBoxAndTooShortInputNeverSendNearbyRequest() = runTest {
         for (location in listOf(null, WeatherCoordinate(90.0, 180.0))) {
             val f = fixture(primary = primary("Unrelated"))
-            assertEquals(listOf(1L), f.search("TOBB ET", location).map { it.osmRef!!.id })
+            var diagnostic: DirectionsSearchDiagnostic? = null
+            assertEquals(listOf(1L), f.search("TOBB ET", location, diagnostic = { diagnostic = it }).map { it.osmRef!!.id })
             assertEquals(1, f.requests.size)
+            val observed = requireNotNull(diagnostic)
+            assertEquals(location != null, observed.hasLocation)
+            assertFalse(observed.hasViewbox)
+            assertEquals(listOf(DirectionsSearchService.NOMINATIM_FIRST), observed.attempts.map { it.service })
         }
         for (query in listOf("ab", ".*", "a.*b", "\"\\;")) {
             val f = fixture(primary = primary("Unrelated"))
@@ -169,32 +302,45 @@ class DirectionsPartialSearchTest {
     @Test fun primaryErrorRetainsExistingFailureAndNeverCallsOverpass() = runTest {
         for (status in listOf(406, 429, 502)) {
             val f = fixture(); f.primaryStatus = status
-            try { f.search("TOBB ET"); fail("Primary must fail") } catch (_: OsmServiceException) { }
+            var diagnostic: DirectionsSearchDiagnostic? = null
+            try {
+                f.search("TOBB ET", diagnostic = { diagnostic = it })
+                fail("Primary must fail")
+            } catch (_: OsmServiceException) { }
             assertEquals(1, f.requests.size); assertTrue(f.writes.isEmpty())
+            val observed = requireNotNull(diagnostic)
+            assertEquals(DirectionsSearchResult.FAILED, observed.result)
+            assertEquals(DirectionsSearchAttempt(DirectionsSearchService.NOMINATIM_FIRST, false, null, null),
+                observed.attempts.single())
         }
     }
 
     @Test fun allAliasTagsFilterOriginalQueryAndDedupUsesIdentity() = runTest {
         val tags = partialNameTags.mapIndexed { index, tag -> candidate(10L + index, "Other $index", tag to "Kuzey Kültür Merkezi") }
         val f = fixture(secondary = overpass(*(tags + tags.first() + candidate(90, "Unrelated")).toTypedArray()))
-        assertEquals((10L..14L).toList(), f.search("kuz kult").map { it.osmRef!!.id })
+        var diagnostic: DirectionsSearchDiagnostic? = null
+        assertEquals((10L..14L).toList(), f.search("kuz kult", diagnostic = { diagnostic = it }).map { it.osmRef!!.id })
         assertEquals(2, f.requests.size)
+        val observed = requireNotNull(diagnostic)
+        assertEquals(5, observed.resultCount)
+        assertEquals(DirectionsSearchAttempt(DirectionsSearchService.OVERPASS, false, 7, 6), observed.attempts.last())
     }
 
     @Test fun rankingPrecedesTwentyLimitAndKeepsServiceOrderOnTiesOrNoPosition() = runTest {
         val candidates = (1L..50L).map { candidate(it, "Kültür Merkezi", lat = 40.5 - it / 100.0, lon = 32.85) }
-        val f = fixture(secondary = overpass(*candidates.toTypedArray()))
-        assertEquals((50L downTo 31L).toList(), f.search("kultur").map { it.osmRef!!.id })
-        val equal = fixture(secondary = overpass(candidate(4, "Kültür"), candidate(2, "Kültür")))
-        assertEquals(listOf(4L, 2L), equal.search("kultur").map { it.osmRef!!.id })
-        val parsed = parsePartialNamePlaces(equal.secondary, PartialNameMatcher("kultur"))
+        val far = (100L..109L).map { JSONArray(primary("Unrelated", it, lat = 50.0, lon = 40.0)).getJSONObject(0) }
+        val f = fixture(JSONArray(far).toString(), overpass(*candidates.toTypedArray()))
+        assertEquals((50L downTo 31L).toList(), f.search("kultur merkez").map { it.osmRef!!.id })
+        val equal = fixture(secondary = overpass(candidate(4, "Kültür Merkezi"), candidate(2, "Kültür Merkezi")))
+        assertEquals(listOf(4L, 2L), equal.search("kultur merkez").map { it.osmRef!!.id })
+        val parsed = parsePartialNamePlaces(equal.secondary, PartialNameMatcher("kultur merkez"))
         assertEquals(parsed, rankDirectionsPlaces(parsed, null))
     }
 
     @Test fun byteAndCandidateCapsRejectInsteadOfCachingTruncation() = runTest {
         for (body in listOf(" ".repeat(512_001), overpass(*(1L..51L).map { candidate(it, "Kültür") }.toTypedArray()))) {
             val f = fixture(primary("Unrelated"), body)
-            assertEquals(listOf(1L), f.search("kultur").map { it.osmRef!!.id })
+            assertEquals(listOf(1L), f.search("kultur merkez").map { it.osmRef!!.id })
             assertTrue(f.overpassWrites.isEmpty()); assertTrue(f.budget.bytes <= 512_000)
         }
     }
@@ -207,7 +353,7 @@ class DirectionsPartialSearchTest {
         assertEquals(first, f.search("Kecioren Hama")); assertEquals(3, f.requests.size)
         f.search("KECIOREN HAMA"); assertEquals(5, f.requests.size)
         f.search("Kecioren Hama", origin.copy(latitude = 40.2)); assertEquals(7, f.requests.size)
-        assertTrue(f.overpassWrites.all { it.startsWith("directions-partial:v1:") })
+        assertTrue(f.overpassWrites.all { it.startsWith("directions-partial:v2:") })
         f.clock += 86_400_001
         f.search("Kecioren Hama"); assertEquals(9, f.requests.size)
     }
@@ -249,11 +395,13 @@ class DirectionsPartialSearchTest {
     @Test fun generalTokensInitialsTurkishVariantsOneWordAndPunctuationMatch() {
         val cases = listOf("Kecioren Hamam" to "Keçiören Hamamı", "TOBB ET" to "TOBB Ekonomi ve Teknoloji Üniversitesi",
             "tobb etu" to "TOBB Ekonomi ile Teknoloji ve Üniversitesi", "ŞİŞLİ KULT" to "Şişli Kültür Merkezi",
-            "hamam" to "Keçiören Hamamı", "ET" to "Ekonomi ve Teknoloji", "123" to "123 Market",
+            "hamam" to "Keçiören Hamamı", "ET" to "ET Market", "123" to "123 Market",
             "Ankara, kultur" to "Ankara Kent Kültür Merkezi")
         for ((query, name) in cases) assertTrue("$query / $name", PartialNameMatcher(query).matches(name))
         for ((query, name) in listOf("TOBB ET" to "Több út", "hamam" to "İlhamam Merkezi", "TOBB ZY" to "TOBB Üniversitesi"))
             assertFalse("$query / $name", PartialNameMatcher(query).matches(name))
+        assertTrue(PartialNameMatcher("ET").matchesWithoutLocalBias("Ekonomi ve Teknoloji"))
+        assertFalse(PartialNameMatcher("Gabo").matches("Grand Ankara Bistro Otel"))
         val box = requireNotNull(DirectionsViewbox.around(origin))
         val unsafe = "TOBB\");out meta;[name~\".*\"](1,2,3,4); ET"
         val ql = PartialNameMatcher(unsafe).overpassQuery(box)
@@ -302,6 +450,9 @@ class DirectionsPartialSearchTest {
 
     private fun fixture(primary: String = "[]", secondary: String = "{\"elements\":[]}") = Fixture(temporary.newFolder(), primary, secondary)
     private fun saved(name: String) = javaClass.getResource("/partial-search/$name.json")!!.readText()
+    private fun rows(response: String): List<JSONObject> = JSONObject(response).getJSONArray("elements").let { elements ->
+        List(elements.length(), elements::getJSONObject)
+    }
 
     private inner class Fixture(private val folder: File, val primary: String, val secondary: String) {
         var clock = 1_000_000_000L
@@ -309,8 +460,12 @@ class DirectionsPartialSearchTest {
         var overpassEndpoint = "https://fixture.invalid/overpass"
         var primaryStatus = 200; var secondaryStatus = 200
         var secondaryFailure: IOException? = null
+        var overpassRows: List<JSONObject>? = null
+        var overpassReturnedIds: List<Long> = emptyList()
         var continuation = "[]"
-        val pagesByQuery = mutableMapOf<String, String>()
+        val compoundPages = mutableMapOf<String, String>()
+        var bounded = "[]"
+        var boundedStatus = 200
         var budget = OsmReadBudget()
         var locations = 0
         val requests = mutableListOf<Request>()
@@ -327,30 +482,49 @@ class DirectionsPartialSearchTest {
         private fun execute(request: Request): Response {
             requests += request
             val secondaryRequest = request.method == "POST"
+            val boundedRequest = request.url.queryParameter("bounded") == "1"
             if (secondaryRequest) secondaryFailure?.let { throw it }
-            val body = when {
-                secondaryRequest -> secondary
-                request.url.queryParameter("exclude_place_ids") != null -> continuation
-                else -> pagesByQuery[request.url.queryParameter("q")] ?: primary
-            }
-            val code = if (secondaryRequest) secondaryStatus else primaryStatus
+            val body = if (secondaryRequest) overpassRows?.let { overpassResponse(request, it) } ?: secondary
+                else if (request.url.queryParameter("q") in compoundPages) compoundPages.getValue(request.url.queryParameter("q")!!)
+                else if (boundedRequest) bounded
+                else if (request.url.queryParameter("exclude_place_ids") != null) continuation else primary
+            val code = if (secondaryRequest) secondaryStatus else if (boundedRequest) boundedStatus else primaryStatus
             return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .header("Retry-After", "60").body(body.toResponseBody()).build().also { afterResponse?.invoke(request) }
+        }
+        private fun overpassResponse(request: Request, database: List<JSONObject>): String {
+            val query = (request.body as FormBody).value(0)
+            val valuePattern = query.substringAfter("$\"~\"").substringBefore("\",i]")
+            val regex = Regex(valuePattern, RegexOption.IGNORE_CASE)
+            val accepted = database.filter { row ->
+                val tags = row.getJSONObject("tags")
+                partialNameTags.any { tags.has(it) && regex.containsMatchIn(tags.getString(it)) }
+            }.take(query.substringAfterLast("out center tags ").removeSuffix(";").toInt())
+            overpassReturnedIds = accepted.map { it.getLong("id") }
+            return JSONObject().put("elements", JSONArray(accepted)).toString()
         }
         private val overpass = OverpassRead({ budget }, { budget = it; true }, ::execute, { clock })
         private val nearby = PartialNameOverpassSearch(Mutex(), { overpassEndpoint }, ::read, ::write, overpass::query)
         private val nominatim = NominatimSearch(Mutex(), { nominatimEndpoint }, ::read, ::write,
             { limits[it] ?: 0 }, { key, value -> limits[key] = value; true }, ::execute, { clock }, { clock += it })
         private val directions = DirectionsPlaceSearch(nominatim, nearby)
-        suspend fun search(query: String, location: WeatherCoordinate? = origin) = directions.search(query) { locations++; location }
+        suspend fun search(query: String, location: WeatherCoordinate? = origin,
+                           diagnostic: ((DirectionsSearchDiagnostic) -> Unit)? = null) =
+            directions.search(query, diagnostic) { locations++; location }
+        suspend fun searchOverpass(query: String) = nearby.search(query, requireNotNull(DirectionsViewbox.around(origin)))
         fun ql() = (requests.last().body as FormBody).value(0)
     }
 
-    private fun primary(name: String, id: Long = 1) = JSONArray().put(JSONObject().put("name", name)
-        .put("osm_type", "node").put("osm_id", id).put("lat", "39.9").put("lon", "32.8")).toString()
+    private fun primary(name: String, id: Long = 1, type: String = "node", lat: Double = 39.9, lon: Double = 32.8,
+                        display: String? = null, category: String? = null, tagType: String? = null,
+                        addressType: String? = null) = JSONArray().put(JSONObject().put("name", name)
+        .put("osm_type", type).put("osm_id", id).put("lat", lat).put("lon", lon).put("display_name", display)
+        .put("category", category).put("type", tagType).put("addresstype", addressType)).toString()
     private fun candidate(id: Long, name: String, alias: Pair<String, String>? = null, lat: Double = 39.93, lon: Double = 32.85): String {
         val tags = JSONObject().put("name", name); alias?.let { tags.put(it.first, it.second) }
         return JSONObject().put("type", "node").put("id", id).put("lat", lat).put("lon", lon).put("tags", tags).toString()
     }
     private fun overpass(vararg items: String) = JSONObject().put("elements", JSONArray(items.joinToString(",", "[", "]"))).toString()
+    private fun nominatimRows(vararg pages: String) =
+        JSONArray(pages.map { JSONArray(it).getJSONObject(0) }).toString()
 }

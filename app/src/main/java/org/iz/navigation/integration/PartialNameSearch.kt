@@ -7,7 +7,6 @@ import kotlinx.coroutines.sync.withLock
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
-import org.iz.navigation.weather.WeatherCoordinate
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
@@ -15,6 +14,7 @@ import kotlin.coroutines.coroutineContext
 
 internal val partialNameTags = listOf("name", "name:tr", "short_name", "alt_name", "official_name")
 
+// Common venue nouns and their possessive forms. The geographic/name qualifier is user input.
 private val compoundHeads = mapOf("hamam" to "hamamı", "park" to "parkı", "müze" to "müzesi",
     "okul" to "okulu", "köprü" to "köprüsü", "saray" to "sarayı", "kule" to "kulesi",
     "bahçe" to "bahçesi", "çeşme" to "çeşmesi")
@@ -31,6 +31,13 @@ internal fun turkishCompoundQuery(query: String): String? {
 internal class PartialNameMatcher(query: String) {
     private val words = tokens(normalizeNominatimQuery(query))
     val canSearchNearby = query.count(Char::isLetterOrDigit) >= 3 && words.isNotEmpty()
+    val isSingleToken = words.size == 1
+
+    fun matches(name: String) = matches(tokens(name), words)
+
+    fun matchesWithoutLocalBias(name: String) = matches(tokens(name), words, allowStandaloneInitials = true)
+
+    fun matchesExactly(name: String) = words.isNotEmpty() && tokens(name) == words
 
     fun matchesWholeTokens(name: String): Boolean {
         val candidate = tokens(name)
@@ -43,11 +50,25 @@ internal class PartialNameMatcher(query: String) {
         return false
     }
 
-    fun matches(name: String): Boolean {
+    fun matchesNearbyName(name: String): Boolean {
         val candidate = tokens(name)
+        return if (words.size == 1) words.single() in candidate else matches(candidate, words)
+    }
+
+    fun matchesQualifiedName(name: String, displayName: String): Boolean {
+        val candidate = tokens(name)
+        return displayName.split(',').drop(1).any { component ->
+            val qualifier = tokens(component)
+            qualifier.isNotEmpty() && qualifier.size < words.size &&
+                (words.takeLast(qualifier.size) == qualifier && matches(candidate, words.dropLast(qualifier.size)) ||
+                    words.take(qualifier.size) == qualifier && matches(candidate, words.drop(qualifier.size)))
+        }
+    }
+
+    private fun matches(candidate: List<String>, words: List<String>, allowStandaloneInitials: Boolean = false): Boolean {
         var next = 0
         for ((index, word) in words.withIndex()) {
-            if (index == words.lastIndex && isInitials(word)) {
+            if ((index > 0 || allowStandaloneInitials) && index == words.lastIndex && isInitials(word)) {
                 for (start in next until candidate.size) {
                     if (candidate[start].startsWith(word)) return true
                     val initials = candidate.drop(start).filterNot { it in stopWords }.take(word.length)
@@ -65,16 +86,18 @@ internal class PartialNameMatcher(query: String) {
         check(canSearchNearby)
         // At most six tokens and eight wildcards. POSIX regex.h may operate on UTF-8 bytes:
         // use literal alternatives, never a multibyte bracket class or Unicode escape.
-        // Deliberately admit substrings here; token boundaries and initials are checked on phone.
+        // For one token, require consecutive letters at a word start before the server's output cap.
+        // The ASCII boundary works across POSIX locales; the phone rechecks Unicode tokens.
+        // Multi-token queries retain the more permissive server prefilter for names such as TOBB ET.
         val selected = words.take(6)
         val patterns = selected.mapIndexed { index, word ->
             val literal = word.map(::letterPattern).joinToString("")
-            if (index == words.lastIndex && isInitials(word)) {
+            if (index > 0 && index == words.lastIndex && isInitials(word)) {
                 val initials = word.map(::letterPattern).joinToString(".*")
                 "($literal|$initials)"
             } else literal
         }
-        val regex = patterns.joinToString(".*")
+        val regex = if (words.size == 1) "(^|[^A-Za-z0-9])" + patterns.single() else patterns.joinToString(".*")
         val escaped = regex.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[out:json][timeout:12][maxsize:16777216];nwr(${box.overpassValue})[~\"^(name|name:tr|short_name|alt_name|official_name)$\"~\"$escaped\",i];out center tags 50;"
     }
@@ -103,7 +126,7 @@ internal class PartialNameOverpassSearch(
     private val writeCache: (String, String) -> Unit,
     private val execute: suspend (query: String, endpoint: String) -> String,
 ) {
-    suspend fun search(query: String, box: DirectionsViewbox, origin: WeatherCoordinate?): List<SelectedOsmPlace> = mutex.withLock {
+    suspend fun search(query: String, box: DirectionsViewbox, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> = mutex.withLock {
         val context = coroutineContext
         val matcher = PartialNameMatcher(query)
         if (!matcher.canSearchNearby) return@withLock emptyList()
@@ -113,28 +136,33 @@ internal class PartialNameOverpassSearch(
             if (endpoint() != configured) throw CancellationException("Harita servisi değişti; eski yanıt iptal edildi.")
         }
         checkCurrent()
-        val key = "directions-partial:v1:$configured:${normalizeNominatimQuery(query)}:${box.value}"
-        val cached = readCached(key)?.let { json -> runCatching { parsePartialNamePlaces(json, matcher) }.getOrNull() }
+        val key = "directions-partial:v2:$configured:${normalizeNominatimQuery(query)}:${box.value}"
+        val cached = readCached(key)?.let { json -> runCatching { parsePartialNamePage(json, matcher) }.getOrNull() }
         checkCurrent()
         val json = if (cached == null) execute(matcher.overpassQuery(box), configured) else null
         checkCurrent()
-        val places = cached ?: parsePartialNamePlaces(requireNotNull(json), matcher)
-        val result = rankDirectionsPlaces(places.distinctBy { it.osmRef }, origin).take(20)
+        val page = cached ?: parsePartialNamePage(requireNotNull(json), matcher)
         checkCurrent()
         if (json != null) writeCache(key, json)
         checkCurrent()
-        result
+        diagnostic?.complete(cached != null, page.rawCount, page.places.size)
+        page.places
     }
 }
 
-internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): List<SelectedOsmPlace> {
+internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): List<SelectedOsmPlace> =
+    parsePartialNamePage(json, matcher).places
+
+private data class PartialNamePage(val places: List<SelectedOsmPlace>, val rawCount: Int)
+
+private fun parsePartialNamePage(json: String, matcher: PartialNameMatcher): PartialNamePage {
     require(json.toByteArray(Charsets.UTF_8).size <= 512_000)
     val root = JSONObject(json)
     require(!root.has("remark") || root.opt("remark") == "") { "Harita sorgusu tamamlanamadı." }
     require(!root.has("error") && !root.has("errors")) { "Harita sorgusu tamamlanamadı." }
     val elements = requireNotNull(root.optJSONArray("elements")) { "Harita yanıtı eksik." }
     require(elements.length() <= 50) { "Harita yanıtı aday sınırını aştı." }
-    return (0 until elements.length()).mapNotNull { index ->
+    val places = (0 until elements.length()).mapNotNull { index ->
         val item = elements.getJSONObject(index)
         val type = when (item.getString("type")) {
             "node" -> OsmType.NODE; "way" -> OsmType.WAY; "relation" -> OsmType.RELATION
@@ -159,4 +187,5 @@ internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): 
             tag("addr:city"), tag("addr:province")).joinToString(", ").takeIf(String::isNotBlank)
         SelectedOsmPlace(name, lat, lon, OsmRef(type, id), address)
     }
+    return PartialNamePage(places, elements.length())
 }

@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 import org.iz.navigation.data.Place
 import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.data.Transport
-import org.iz.navigation.integration.OsmPlaces
+import org.iz.navigation.navigation.QuickSearchLocationResult
 import org.iz.navigation.navigation.NavigationState
 import org.iz.navigation.navigation.NavigationStopSnapshot
 import org.iz.navigation.navigation.QuickNavigationOrigin
@@ -118,10 +118,12 @@ internal fun QuickDirectionsDialog(
     searchPlaces: (suspend (String) -> List<SelectedOsmPlace>)? = null,
     hasLocationPermission: (() -> Boolean)? = null,
     initialDestination: RouteStop? = null,
-    searchOrigin: suspend () -> WeatherCoordinate? = { null },
+    searchLocation: suspend () -> QuickSearchLocationResult? = { null },
     sharedPreview: Boolean = false,
     configuration: () -> String = { "" },
     onSharedText: ((String) -> Unit)? = null,
+    searchWithDiagnostics: SearchWithDiagnostics? = null,
+    searchWithLocation: SearchWithLocation? = null,
     previewMap: @Composable (PlannedRoute) -> Unit = { route ->
         WeatherRouteMap(route, null, Modifier.fillMaxSize(), expandable = false, stops = route.stops)
     },
@@ -131,15 +133,8 @@ internal fun QuickDirectionsDialog(
     val onRouteStarted by rememberUpdatedState(onStarted)
     val currentlyBusy by rememberUpdatedState(commandBusy)
     val entryCurrent by rememberUpdatedState(stillOnEntry)
-    val currentSearchOrigin by rememberUpdatedState(searchOrigin)
     val currentConfiguration by rememberUpdatedState(configuration)
-    val search = remember(context, scope, searchPlaces) {
-        val service by lazy { OsmPlaces(context) }
-        val submit: suspend (String) -> List<SelectedOsmPlace> = searchPlaces ?: { query ->
-            service.searchForDirections(query, currentSearchOrigin)
-        }
-        OsmSearchController(scope, "", submit)
-    }
+    val search = rememberPhonePlaceSearch(scope, "", searchPlaces, searchWithDiagnostics, searchLocation, searchWithLocation)
     val results by search.state.collectAsStateWithLifecycle()
     val nav by navigationState.collectAsStateWithLifecycle()
     val destinationList = rememberLazyListState()
@@ -167,7 +162,6 @@ internal fun QuickDirectionsDialog(
             permissionRequest = null
         }
     }
-    DisposableEffect(search) { onDispose { search.close() } }
 
     fun hasLocation() = hasLocationPermission?.invoke() ?: (
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -342,7 +336,7 @@ internal fun QuickDirectionsDialog(
                         val raw = search.state.value.query
                         if (onSharedText != null && (raw.contains("://") || raw.contains("geo:", true) || raw.contains("google.navigation:", true)))
                             onSharedText(raw) else search.submit()
-                    }, onPreference = { preference ->
+                    }, canSelectResult = search::canSelect, onPreference = { preference ->
                         choices = when (choices[preference]) {
                             null -> choices + (preference to true)
                             true -> choices + (preference to false)
@@ -360,18 +354,21 @@ internal fun QuickDirectionsDialog(
 
 @Composable
 private fun QuickDestinationPicker(state: OsmSearchUiState, places: List<Place>, listState: LazyListState,
-    choices: Map<QuickRoutePreference, Boolean>, onEdit: (String) -> Unit, onSearch: () -> Unit, onPreference: (QuickRoutePreference) -> Unit,
-    onChoose: (RouteStop) -> Unit) {
+    choices: Map<QuickRoutePreference, Boolean>, onEdit: (String) -> Unit, onSearch: () -> Unit,
+    canSelectResult: (Long, SelectedOsmPlace) -> Boolean, onPreference: (QuickRoutePreference) -> Unit, onChoose: (RouteStop) -> Unit) {
     val focus = LocalFocusManager.current
-    val canSearch = state.query.isNotBlank() && !state.busy
-    val submit = { if (canSearch) { focus.clearFocus(); onSearch() } }
     val choose: (RouteStop) -> Unit = { focus.clearFocus(); onChoose(it) }
+    val chooseResult: (SelectedOsmPlace) -> Unit = {
+        if (canSelectResult(state.submissionId, it)) choose(quickStop(it.name, it.latitude, it.longitude))
+    }
+    val generalSearch = state.diagnostic?.takeIf { it.isGeneralSearch }
     LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 16.dp),
         modifier = Modifier.fillMaxSize().testTag("quick-destinations")) {
         item { Text("Nereye?", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium) }
         item {
             CommonPlaceQuery(state.query, state.busy, onEdit, onSearch, "quick-search")
         }
+        generalSearch?.let { diagnostic -> item { GeneralPlaceSearchNotice(diagnostic, "quick-search") } }
         item {
             Text("Rota tercihleri", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
@@ -379,10 +376,20 @@ private fun QuickDestinationPicker(state: OsmSearchUiState, places: List<Place>,
         }
         if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error) } }
-        if (state.searched && state.results.isEmpty()) item { Text("Yer bulunamadı. Başka bir ad veya adres dene.") }
-        items(state.results) { place ->
-            CommonPlaceResult(place) { choose(quickStop(it.name, it.latitude, it.longitude)) }
+        if (state.searched && state.results.isEmpty()) item {
+            Text(if (generalSearch != null) "Genel arama sonucu bulunamadı." else "Yer bulunamadı. Başka bir ad veya adres dene.")
         }
+        state.diagnostic?.let { diagnostic ->
+            item(key = "search-diagnostic-${state.submissionId}") {
+                SearchDiagnosticDetails(diagnostic, state.submissionId, "quick-search")
+            }
+        }
+        if (state.earlierLocalResults.isNotEmpty()) {
+            item { EarlierLocalPlaceSearchHeading() }
+            items(state.earlierLocalResults) { CommonPlaceResult(it, chooseResult) }
+        }
+        if (generalSearch != null && state.results.isNotEmpty()) item { GeneralPlaceSearchHeading() }
+        items(state.results) { CommonPlaceResult(it, chooseResult) }
         item { Text("Arama Nominatim üzerinden yapılır. Sonuçlar © OpenStreetMap katkıcıları.", style = MaterialTheme.typography.bodySmall) }
         item { Text("Kayıtlı yerler", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
     val located = places.filter { place ->

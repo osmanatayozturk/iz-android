@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import org.iz.navigation.data.*
 import org.iz.navigation.tracking.*
@@ -152,23 +153,43 @@ internal class AndroidNavigationRuntime(private val context: Context) : Navigati
     override fun canLocateQuickly() = ContextCompat.checkSelfPermission(context,
         Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED || hasPreciseLocation()
 
-    @SuppressLint("MissingPermission")
-    override suspend fun cachedQuickLocation(precise: Boolean): NavigationFix? {
-        if (!canLocateQuickly()) return null
-        val granularity = if (precise) Granularity.GRANULARITY_FINE else Granularity.GRANULARITY_COARSE
-        val request = LastLocationRequest.Builder().setGranularity(granularity).setMaxUpdateAgeMillis(60_000).build()
-        return LocationServices.getFusedLocationProviderClient(context)
-            .getLastLocation(request).await()?.toNavigationFix()
+    override suspend fun cachedQuickLocation(precise: Boolean): NavigationFix? =
+        readLastQuickLocation(precise, QUICK_LOCATION_MAX_AGE_MILLIS)?.toNavigationFix()
+
+    override suspend fun cachedQuickSearchLocation(precise: Boolean, onStale: () -> Unit): NavigationFix? {
+        // Inspect the age locally: the provider's 60 s filter would hide the
+        // difference between a stale measurement and an empty cache.
+        val location = readLastQuickLocation(precise, Long.MAX_VALUE) ?: return null
+        return when (quickSearchCacheAge(location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) {
+            QuickSearchLocationReason.AVAILABLE -> location.toNavigationFix()
+            QuickSearchLocationReason.STALE -> { onStale(); null }
+            else -> null
+        }
     }
 
     @SuppressLint("MissingPermission")
-    override suspend fun locateApproximate(): NavigationFix? {
+    private suspend fun readLastQuickLocation(precise: Boolean, maxAgeMillis: Long): Location? {
+        if (!canLocateQuickly() || precise && !hasPreciseLocation()) return null
+        val granularity = if (precise) Granularity.GRANULARITY_FINE else Granularity.GRANULARITY_COARSE
+        val request = LastLocationRequest.Builder().setGranularity(granularity).setMaxUpdateAgeMillis(maxAgeMillis).build()
+        return LocationServices.getFusedLocationProviderClient(context)
+            .getLastLocation(request).await()
+    }
+
+    override suspend fun locateApproximate(): NavigationFix? = readApproximateLocation(5_000)
+
+    // The coroutine owns the five-second total, including both cache reads, and
+    // cancels the token. A simultaneous provider deadline can return null first.
+    override suspend fun locateQuickSearchApproximate(): NavigationFix? = readApproximateLocation(QUICK_SEARCH_TIMEOUT_MILLIS + 1_000)
+
+    @SuppressLint("MissingPermission")
+    private suspend fun readApproximateLocation(durationMillis: Long): NavigationFix? {
         if (!canLocateQuickly()) return null
         val token = CancellationTokenSource()
         try {
             val request = CurrentLocationRequest.Builder().setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
-                .setGranularity(Granularity.GRANULARITY_COARSE).setMaxUpdateAgeMillis(60_000)
-                .setDurationMillis(5_000).build()
+                .setGranularity(Granularity.GRANULARITY_COARSE).setMaxUpdateAgeMillis(QUICK_LOCATION_MAX_AGE_MILLIS)
+                .setDurationMillis(durationMillis).build()
             return LocationServices.getFusedLocationProviderClient(context)
                 .getCurrentLocation(request, token.token).await()?.toNavigationFix()
         } finally { token.cancel() }

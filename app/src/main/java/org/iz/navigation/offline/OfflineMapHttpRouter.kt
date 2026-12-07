@@ -9,7 +9,8 @@ import okio.Timeout
 
 /** Installed once in the global MapLibre HTTP seam. A retired job never falls back to unbounded I/O. */
 class OfflineMapHttpRouter(private val ordinary: Call.Factory,
-    val localResources: OfflineLocalResources = OfflineLocalResources()) : Call.Factory {
+    val localResources: OfflineLocalResources = OfflineLocalResources(),
+    private val ordinaryAllowed: () -> Boolean = { true }) : Call.Factory {
     private class Job(val factory: Call.Factory, val retire: () -> Unit)
     @Volatile private var job: Job? = null
     @Synchronized fun install(factory: Call.Factory, retire: () -> Unit): AutoCloseable {
@@ -32,7 +33,7 @@ class OfflineMapHttpRouter(private val ordinary: Call.Factory,
         if (request.url.host == OfflineLocalResources.HOST) return localResources.newCall(request)
         val active = job
         if (active != null) return active.factory.newCall(request)
-        if (request.url.host == "tiles.openfreemap.org") return DeniedCall(request)
+        if (request.url.host == "tiles.openfreemap.org" || !ordinaryAllowed()) return DeniedCall(request)
         return ordinary.newCall(request)
     }
     private class DeniedCall(private val original: Request) : Call {

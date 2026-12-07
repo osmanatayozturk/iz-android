@@ -259,11 +259,12 @@ private fun ColumnScope.WeatherRouteMapContent(
     val placeServices = remember(context.applicationContext) { OsmServiceSettings(context.applicationContext) }
     val discoveryLifecycle = LocalLifecycleOwner.current.lifecycle
     val discovery = remember(discoveryScope, places, placeInformationIdentity, onMapPointTap != null) {
-        PlaceInformationDiscoveryOwner(discoveryScope, places::nearbyCandidates, { selectOsmPlace?.invoke(it) },
-            identity = { currentPlaceInformationIdentity to placeServices.read().overpass },
+        PlaceInformationDiscoveryOwner(discoveryScope, { lat, lon -> places.nearbyInformationCachedCandidates(lat, lon).ifEmpty { places.nearbyCandidates(lat, lon) } }, { selectOsmPlace?.invoke(it) },
+            identity = { currentPlaceInformationIdentity to placeServices.read() },
             stillCurrent = { currentPlaceInformationIdentity == placeInformationIdentity &&
                 discoveryLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-            outline = { places.selectedOutline(requireNotNull(it.place.osmRef)) })
+            outline = { places.selectedOutline(requireNotNull(it.place.osmRef)) },
+            informationAt = places::searchInformationAt)
     }
     val currentMultiSelectionChanged by rememberUpdatedState(onMultiSelectionOpenChanged)
     val multiSelectionOpen = discovery.state.open && discovery.state.candidates.size > 1

@@ -11,10 +11,59 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.iz.navigation.integration.NearbyCode
+import org.iz.navigation.integration.MapPlaceCandidate
+import org.iz.navigation.data.OsmRef
+import org.iz.navigation.data.OsmType
+import org.iz.navigation.data.SelectedOsmPlace
 import org.junit.Assert.*
 import org.junit.Test
 
 class NearbyDiagnosticsOwnerTest {
+    @Test fun onlyTheCurrentButtonCanSendOneAlternativeReadAndClosingDiscardsItsReply() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val opened = mutableListOf<SelectedOsmPlace>()
+        val owner = PlaceInformationDiscoveryOwner(this, { _, _ -> throw java.net.SocketTimeoutException() },
+            { opened += it }, { "entry" }, informationAt = { lat, lon ->
+                calls++
+                assertEquals(1.1, lat, 0.0)
+                assertEquals(2.1, lon, 0.0)
+                withContext(NonCancellable) { release.await() }
+                listOf(MapPlaceCandidate(SelectedOsmPlace("Place", lat, lon, OsmRef(OsmType.NODE, 1)), "Kafe"))
+            })
+        owner.tap(1.0, 2.0, 17.0); runCurrent()
+        val first = owner.state.generation
+        assertTrue(owner.state.canSearchNominatim)
+        owner.tap(1.1, 2.1, 17.0); runCurrent()
+        owner.searchNominatim(first); runCurrent()
+        assertEquals(0, calls)
+        val current = owner.state.generation
+        owner.searchNominatim(current)
+        owner.searchNominatim(current); runCurrent()
+        assertEquals(1, calls)
+        owner.close(); release.complete(Unit); runCurrent()
+        assertFalse(owner.state.open)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test fun recoveredSinglePlaceOpensOnlyAfterTheUserConfirmsTheCurrentCandidate() = runTest {
+        val place = SelectedOsmPlace("Cafe", 1.0, 2.0, OsmRef(OsmType.NODE, 17))
+        val opened = mutableListOf<SelectedOsmPlace>()
+        val owner = PlaceInformationDiscoveryOwner(this,
+            { _, _ -> listOf(MapPlaceCandidate(place, "Kafe", requiresConfirmation = true)) },
+            { opened.add(it) }, { "map" })
+        owner.tap(1.0, 2.0, 17.0)
+        runCurrent()
+        assertTrue(owner.state.open)
+        assertNull(owner.state.selectedRef)
+        owner.openInformation()
+        assertTrue(opened.isEmpty())
+        owner.choose(place, owner.state.generation)
+        assertTrue(opened.isEmpty())
+        owner.openInformation()
+        assertEquals(listOf(place), opened)
+    }
+
     @Test fun failedDnsAttemptHasSafeDiagnosticWithoutRetainingRawException() = runTest {
         val secret = "private-account https://secret.invalid/?token=secret 39.12345,32.98765"
         var calls = 0

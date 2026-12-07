@@ -934,7 +934,7 @@ internal fun NavigationScreen(
             places = places,
             navigationState = vm.navigation.state,
             locate = vm.navigation::quickOrigin,
-            searchOrigin = vm.navigation::quickSearchCoordinate,
+            searchLocation = vm.navigation::quickSearchLocation,
             validateOrigin = vm.navigation::validateQuickOrigin,
             plan = vm.directions::planQuick,
             activate = { route, origin, record ->

@@ -25,16 +25,63 @@ internal class NominatimSearch(
     private val execute: (Request) -> Response,
     private val now: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val readReverse: suspend (Request, (Response) -> String) -> String =
+        { request, read -> execute(request).use(read) },
 ) {
+    /** Invoked by the explicit map action, never by a primary tap or a search continuation. */
+    suspend fun informationAt(latitude: Double, longitude: Double): List<MapPlaceCandidate> = mutex.withLock {
+        require(validCoordinate(latitude, longitude))
+        val configured = endpoint()
+        val base = configured.toHttpUrl()
+        val path = base.pathSegments.dropLastWhile { it.isEmpty() }
+        require(path.lastOrNull() == "search") { "Nominatim adresi yakın yer aramasını desteklemiyor." }
+        val url = base.newBuilder().encodedPath(base.encodedPath.trimEnd('/').substringBeforeLast('/') + "/reverse")
+            .query(null).fragment(null)
+            .addQueryParameter("lat", String.format(Locale.US, "%.4f", latitude))
+            .addQueryParameter("lon", String.format(Locale.US, "%.4f", longitude))
+            .addQueryParameter("layer", "poi").addQueryParameter("zoom", "18")
+            .addQueryParameter("format", "jsonv2").addQueryParameter("addressdetails", "0").build()
+        fun checkCurrent() {
+            if (endpoint() != configured) throw CancellationException("Arama servisi değişti.")
+        }
+        val request = prepareRequest(url, ::checkCurrent)
+        val context = coroutineContext
+        val json = readReverse(request) { readResponse(it) { context.ensureActive() } }
+        context.ensureActive()
+        checkCurrent()
+        val item = org.json.JSONObject(json)
+        val id = item.opt("osm_id")?.toString()?.toLongOrNull() ?: return@withLock emptyList()
+        val ref = osmRef(item.optString("osm_type"), id) ?: return@withLock emptyList()
+        val name = (item.opt("name") as? String)?.trim().orEmpty()
+        val lat = item.optDouble("lat", Double.NaN)
+        val lon = item.optDouble("lon", Double.NaN)
+        if (name.isEmpty() || !validCoordinate(lat, lon)) return@withLock emptyList()
+        val category = item.opt("category") as? String ?: return@withLock emptyList()
+        val type = item.opt("type") as? String ?: return@withLock emptyList()
+        val kind = nearbyCachedKind(mapOf(category to type), ref.type)
+            ?: return@withLock emptyList()
+        val place = SelectedOsmPlace(name, lat, lon, ref, item.opt("display_name") as? String)
+        val candidate = MapPlaceCandidate(place, if (kind == NearbyCachedKind.BUILDING) "Bina" else "Mekân",
+            requiresConfirmation = true)
+        rankMapCandidates(listOf(candidate), latitude, longitude).candidates.filter { it.distanceMeters <= 30.0 }
+    }
+
     suspend fun search(query: String): List<SelectedOsmPlace> = search(query, directions = false, viewbox = null) { emptyList() }
 
     suspend fun searchForDirections(
         query: String,
         viewbox: DirectionsViewbox?,
+        probe: DirectionsSearchProbe? = null,
         nearby: suspend () -> List<SelectedOsmPlace> = { emptyList() },
-    ): List<SelectedOsmPlace> = search(query, directions = true, viewbox = viewbox, nearby = nearby)
+    ): List<SelectedOsmPlace> = search(query, directions = true, viewbox = viewbox, probe = probe, nearby = nearby)
 
-    private suspend fun search(query: String, directions: Boolean, viewbox: DirectionsViewbox?, nearby: suspend () -> List<SelectedOsmPlace>): List<SelectedOsmPlace> {
+    private suspend fun search(
+        query: String,
+        directions: Boolean,
+        viewbox: DirectionsViewbox?,
+        probe: DirectionsSearchProbe? = null,
+        nearby: suspend () -> List<SelectedOsmPlace>,
+    ): List<SelectedOsmPlace> {
         coroutineContext.ensureActive()
         val normalized = normalizeNominatimQuery(query)
         if (normalized.length < 2) return emptyList()
@@ -54,45 +101,50 @@ internal class NominatimSearch(
                         setQueryParameter("bounded", "0")
                     }
                 }.build() else endpointUrl
-            val firstPage = page(searchUrl(service, normalized, directions = directions), directions, ::checkCurrent)
+            val firstPage = page(searchUrl(service, normalized, directions = directions), directions, ::checkCurrent,
+                probe?.start(DirectionsSearchService.NOMINATIM_FIRST))
             val first = firstPage.places
+            val matcher = if (directions) PartialNameMatcher(normalized) else null
             val compound = if (directions) turkishCompoundQuery(normalized) else null
-            if (compound != null) {
-                val shortName = PartialNameMatcher(normalized)
-                val fullName = PartialNameMatcher(compound)
-                if (firstPage.rows.none { row -> row.names.any { shortName.matchesWholeTokens(it) || fullName.matchesWholeTokens(it) } }) {
-                    val extra = try {
-                        page(searchUrl(service, compound, directions = true), directions, ::checkCurrent)
-                            .rows.filter { it.place.osmRef != null && it.names.any(fullName::matchesWholeTokens) }.map { it.place }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    coroutineContext.ensureActive()
-                    checkCurrent()
-                    return@withLock (extra + first).distinctBy { it.osmRef ?: Triple(it.name, it.latitude, it.longitude) }
-                }
+            val compoundMatcher = compound?.let(::PartialNameMatcher)
+            val tryCompound = compoundMatcher != null && matcher != null && firstPage.rows.none { row ->
+                row.names.any { matcher.matchesWholeTokens(it) || compoundMatcher.matchesWholeTokens(it) }
             }
-            if (directions && !firstPage.matches(normalized)) {
-                val fallback = if (viewbox != null && PartialNameMatcher(normalized).canSearchNearby) {
+            if (matcher != null && (tryCompound || !firstPage.hasSuitableMatch(matcher, viewbox))) {
+                val fallback = if (tryCompound || viewbox != null && matcher.canSearchNearby) {
                     try {
                         coroutineContext.ensureActive()
                         checkCurrent()
-                        nearby()
+                        if (tryCompound) {
+                            page(searchUrl(service, requireNotNull(compound), directions = true), directions, ::checkCurrent,
+                                probe?.start(DirectionsSearchService.NOMINATIM_COMPOUND)) { row ->
+                                row.place.osmRef != null && row.names.any(requireNotNull(compoundMatcher)::matchesWholeTokens)
+                            }.places
+                        } else if (viewbox != null && (matcher.isSingleToken || firstPage.hasWholeTokenName(matcher))) {
+                            val bounded = service.newBuilder().setQueryParameter("bounded", "1").build()
+                            page(searchUrl(bounded, normalized, directions = true), directions, ::checkCurrent,
+                                probe?.start(DirectionsSearchService.NOMINATIM_BOUNDED)) { row ->
+                                viewbox.contains(row.place) && row.names.any(matcher::matches)
+                            }.places
+                        } else nearby()
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { coroutineContext.ensureActive(); emptyList() }
                 } else emptyList()
                 coroutineContext.ensureActive()
                 checkCurrent()
-                return@withLock fallback.ifEmpty { first }
+                return@withLock when {
+                    fallback.isEmpty() -> first
+                    tryCompound -> distinctPlaces(fallback + first)
+                    else -> distinctPlaces(first + fallback)
+                }
             }
             val exclusions = first.mapNotNull { it.osmRef }
                 .map { it.type.name.first().toString() + it.id }.distinct().sorted().joinToString(",")
             // One bounded continuation of this explicit submission, never an all-results loop.
             val extra = if (first.size in 1..9 && exclusions.isNotEmpty()) {
                 try {
-                    page(searchUrl(service, normalized, exclusions, directions), directions, ::checkCurrent).places
+                    page(searchUrl(service, normalized, exclusions, directions), directions, ::checkCurrent,
+                        probe?.start(DirectionsSearchService.NOMINATIM_CONTINUATION)).places
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -103,7 +155,7 @@ internal class NominatimSearch(
             } else emptyList()
             coroutineContext.ensureActive()
             checkCurrent()
-            (first + extra).distinctBy { it.osmRef ?: Triple(it.name, it.latitude, it.longitude) }.take(20)
+            distinctPlaces(first + extra).take(20)
         }
     }
 
@@ -118,13 +170,29 @@ internal class NominatimSearch(
             }
             .build()
 
-    private data class Row(val place: SelectedOsmPlace, val names: List<String>)
+    private fun distinctPlaces(places: List<SelectedOsmPlace>) =
+        places.distinctBy { it.osmRef ?: Triple(it.name, it.latitude, it.longitude) }
 
-    private data class Page(val rows: List<Row>) {
-        val places = rows.map { it.place }
-        fun matches(query: String): Boolean {
-            val matcher = PartialNameMatcher(query)
-            return rows.any { it.names.any(matcher::matches) || matcher.matches(it.place.displayName.orEmpty()) }
+    private data class SearchRow(val place: SelectedOsmPlace, val names: List<String>, val geographicArea: Boolean)
+
+    private data class Page(val rows: List<SearchRow>, val rawCount: Int) {
+        val places = rows.map(SearchRow::place)
+
+        fun hasWholeTokenName(matcher: PartialNameMatcher) =
+            rows.any { row -> row.names.any(matcher::matchesWholeTokens) }
+
+        fun hasSuitableMatch(matcher: PartialNameMatcher, viewbox: DirectionsViewbox?): Boolean = rows.any { row ->
+            val display = row.place.displayName.orEmpty()
+            if (viewbox == null || !matcher.canSearchNearby) {
+                row.names.any(matcher::matchesWithoutLocalBias) || matcher.matchesWithoutLocalBias(display)
+            } else {
+                val nearby = viewbox.contains(row.place)
+                row.names.any { name ->
+                    (nearby && matcher.matchesNearbyName(name)) ||
+                        (row.geographicArea && matcher.matchesExactly(name)) ||
+                        matcher.matchesQualifiedName(name, display)
+                }
+            }
         }
     }
 
@@ -136,17 +204,32 @@ internal class NominatimSearch(
             item to place
         }.take(10).toList()
         return Page(selected.map { (item, place) ->
-            val names = listOf(item.optString("name")) +
+            val names = listOf(place.name) +
                 partialNameTags.flatMap { key ->
                     (item.optJSONObject("namedetails")?.opt(key) as? String)?.split(';').orEmpty()
                 }
-            Row(place, names)
-        })
+            val category = item.optString("category")
+            val type = item.optString("type")
+            val geographicArea = category == "place" && type in geographicPlaceTypes ||
+                category == "boundary" && type == "administrative" && item.optString("addresstype") in geographicPlaceTypes
+            SearchRow(place, names, geographicArea)
+        }, array.length())
     }
 
-    private suspend fun page(url: HttpUrl, directions: Boolean, checkCurrent: () -> Unit): Page {
+    private suspend fun page(
+        url: HttpUrl,
+        directions: Boolean,
+        checkCurrent: () -> Unit,
+        diagnostic: DirectionsSearchProbe.Read?,
+        filter: ((SearchRow) -> Boolean)? = null,
+    ): Page {
         val context = coroutineContext
         context.ensureActive()
+        fun selected(page: Page, fromCache: Boolean): Page {
+            val kept = if (filter == null) page else page.copy(rows = page.rows.filter(filter))
+            diagnostic?.complete(fromCache, page.rawCount, kept.rows.size)
+            return kept
+        }
         // Version and full request options isolate old one-page data and each exclusion page.
         val key = if (directions) {
             "search-v4:accept-language=tr:$url"
@@ -158,8 +241,25 @@ internal class NominatimSearch(
         val cached = readCached(key)?.let { runCatching { parsePage(it) }.getOrNull() }
         context.ensureActive()
         checkCurrent()
-        if (cached != null) return cached
+        if (cached != null) return selected(cached, fromCache = true)
 
+        val request = prepareRequest(url, checkCurrent)
+        execute(request).use { response ->
+            context.ensureActive()
+            checkCurrent()
+            val json = readResponse(response) { context.ensureActive() }
+            val result = parsePage(json)
+            context.ensureActive()
+            checkCurrent()
+            writeCache(key, json)
+            context.ensureActive()
+            return selected(result, fromCache = false)
+        }
+    }
+
+    private suspend fun prepareRequest(url: HttpUrl, checkCurrent: () -> Unit): Request {
+        val context = coroutineContext
+        context.ensureActive()
         checkCooldown()
         val wait = (readLong("nominatim_last_request") + 1_000 - now()).coerceIn(0, 1_000)
         if (wait > 0) pause(wait)
@@ -168,32 +268,30 @@ internal class NominatimSearch(
         checkCooldown()
         check(writeLong("nominatim_last_request", now())) { "Arama sınırı kaydedilemedi." }
         context.ensureActive()
-        val request = Request.Builder().url(url).header("User-Agent", osmUserAgent)
+        return Request.Builder().url(url).header("User-Agent", osmUserAgent)
             .header("Accept", "application/json").header("Accept-Language", "tr").get().build()
-        execute(request).use { response ->
-            context.ensureActive()
-            checkCurrent()
-            if (response.code == 429 || response.code == 406) {
-                check(writeLong("nominatim_cooldown", now() + retryAfterMillis(response))) { "Arama bekleme süresi kaydedilemedi." }
-                context.ensureActive()
-                throw OsmServiceException("Yer arama servisi beklememizi istiyor. Biraz sonra yeniden ara.")
-            }
-            if (!response.isSuccessful) throw OsmServiceException("Yer araması şu an kullanılamıyor (" + response.code + ").")
-            val json = readLimited(response, 512_000) { context.ensureActive() }
-            context.ensureActive()
-            val result = parsePage(json)
-            context.ensureActive()
-            checkCurrent()
-            writeCache(key, json)
-            context.ensureActive()
-            return result
+    }
+
+    private fun readResponse(response: Response, checkActive: () -> Unit): String {
+        checkActive()
+        if (response.code == 429 || response.code == 406) {
+            check(writeLong("nominatim_cooldown", now() + retryAfterMillis(response))) { "Arama bekleme süresi kaydedilemedi." }
+            checkActive()
+            throw OsmServiceException("Yer arama servisi beklememizi istiyor. Biraz sonra yeniden ara.")
         }
+        if (!response.isSuccessful) throw OsmServiceException("Yer araması şu an kullanılamıyor (" + response.code + ").")
+        return readLimited(response, 512_000) { checkActive() }
     }
 
     private fun checkCooldown() {
         if (now() < readLong("nominatim_cooldown")) {
             throw OsmServiceException("Yer arama servisi beklememizi istiyor. Biraz sonra yeniden ara.")
         }
+    }
+
+    private companion object {
+        val geographicPlaceTypes = setOf("country", "state", "region", "province", "county",
+            "municipality", "city", "town", "village", "borough", "district", "suburb", "neighbourhood")
     }
 }
 

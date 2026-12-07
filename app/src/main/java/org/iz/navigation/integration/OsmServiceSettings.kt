@@ -33,6 +33,12 @@ class OsmServiceSettings(context: Context) {
         preferences.edit().putString("tiles", normalized.tileUrl)
             .putString("nominatim", normalized.nominatim).putString("overpass", normalized.overpass).apply()
     }
+
+    internal fun observeChanges(onChanged: () -> Unit): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChanged() }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        return { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 }
 
 internal fun isAllowedOsmEndpoint(value: String): Boolean = runCatching {

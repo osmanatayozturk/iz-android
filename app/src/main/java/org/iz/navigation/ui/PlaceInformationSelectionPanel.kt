@@ -18,6 +18,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,7 +34,8 @@ internal fun PlaceInformationDiscoveryContent(owner: PlaceInformationDiscoveryOw
     onPanelHeight: (Int) -> Unit = {}, compactLayout: Boolean = false) {
     val state = owner.state
     PlaceInformationSelectionPanel(state, { owner.choose(it, state.generation) }, { owner.openInformation(state.generation, state.selectedRef) },
-        { owner.close() }, owner::retry, owner::showAll, modifier, onPanelHeight, owner::retryOutline, compactLayout)
+        { owner.close() }, owner::retry, owner::showAll, modifier, onPanelHeight, owner::retryOutline, compactLayout,
+        onSearchNominatim = { owner.searchNominatim(state.generation) })
 }
 
 /** Plain state/events content; no app graph, query or modal scrim. Map remains interactive above it. */
@@ -40,7 +43,8 @@ internal fun PlaceInformationDiscoveryContent(owner: PlaceInformationDiscoveryOw
 internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryState,
     onChoose: (SelectedOsmPlace) -> Unit, onInformation: () -> Unit, onClose: () -> Unit,
     onRetry: () -> Unit, onShowAll: () -> Unit, modifier: Modifier = Modifier,
-    onPanelHeight: (Int) -> Unit = {}, onRetryOutline: () -> Unit = {}, compactLayout: Boolean = false) {
+    onPanelHeight: (Int) -> Unit = {}, onRetryOutline: () -> Unit = {}, compactLayout: Boolean = false,
+    onSearchNominatim: () -> Unit = {}) {
     DisposableEffect(state.open) { if (!state.open) onPanelHeight(0); onDispose { onPanelHeight(0) } }
     if (!state.open) return
     var diagnosticExpanded by remember(state.generation) { mutableStateOf(false) }
@@ -80,8 +84,19 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                     if (state.busy) item { Column(Modifier.padding(12.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth()); Text("OSM yerleri aranıyor…")
                     } }
-                    state.message?.let { message -> item { Text(message, Modifier.padding(12.dp),
+                    state.message?.let { message -> item { Text(message, Modifier.padding(12.dp)
+                        .testTag("place-info-discovery-status").semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodySmall) } }
+                    if (state.canSearchNominatim) item("nominatim-search") {
+                        Column(Modifier.padding(horizontal = 12.dp)) {
+                            Text("Dokununca seçtiğin harita noktasının yuvarlanmış koordinatları Nominatim'e gönderilir.",
+                                Modifier.testTag("place-info-nominatim-disclosure"), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = onSearchNominatim, enabled = !state.busy,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("place-info-search-nominatim")) {
+                                Text("Nominatim ile ara")
+                            }
+                        }
+                    }
                     if (state.outlineBusy) item("outline-loading") { Column(Modifier.padding(12.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth().testTag("place-info-outline-loading")); Text("Seçili alanın sınırı alınıyor…")
                     } }
@@ -105,13 +120,17 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                                 Column(Modifier.weight(1f)) {
                                     Text(name, style = MaterialTheme.typography.bodyLarge)
                                     Text("${candidate.typeLabel} · $prefix $distance", style = MaterialTheme.typography.bodySmall)
+                                    if (candidate.requiresConfirmation) place.osmRef?.let { ref ->
+                                        Text("OSM ${ref.type.name.lowercase(Locale.ROOT)} ${ref.id}",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
                         }
                     }
                     if (state.hitRefs.isNotEmpty()) item { TextButton(onShowAll, Modifier.heightIn(min = 48.dp)) { Text("Tüm adayları göster") } }
                     if (state.retryable) item { TextButton(onRetry, Modifier.heightIn(min = 48.dp)
-                        .testTag("place-info-discovery-retry")) { Text("Yeniden dene") } }
+                        .testTag("place-info-discovery-retry")) { Text("Aynı noktada yeniden dene") } }
                     state.diagnostic?.let { diagnostic -> item("nearby-diagnostics") {
                         NearbyDiagnosticDetails(diagnostic, diagnosticExpanded) { diagnosticExpanded = !diagnosticExpanded }
                     } }

@@ -58,26 +58,20 @@ internal fun OsmSearchDialog(
     onSelect: (SelectedOsmPlace) -> Unit,
     initialQuery: String = "",
     searchPlaces: (suspend (String) -> List<SelectedOsmPlace>)? = null,
+    searchWithDiagnostics: SearchWithDiagnostics? = null,
 ) {
-    val context = LocalContext.current
-    val search = searchPlaces ?: remember(context) {
-        val service = OsmPlaces(context)
-        val action: suspend (String) -> List<SelectedOsmPlace> = { query ->
-            service.searchForDirections(query) {
-                (context.applicationContext as? org.iz.navigation.IzApplication)?.navigation?.quickSearchCoordinate()
-            }
-        }
-        action
-    }
     val scope = rememberCoroutineScope()
-    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
-    val controller = remember(scope, search, initialQuery) { OsmSearchController(scope, query, search) }
+    val controller = rememberPhonePlaceSearch(scope, initialQuery, searchPlaces, searchWithDiagnostics)
     val searchState by controller.state.collectAsStateWithLifecycle()
     val results = searchState.results
     val busy = searchState.busy
     val searched = searchState.searched
     val error = searchState.error
-    DisposableEffect(controller) { onDispose { controller.close() } }
+    val generalSearch = searchState.diagnostic?.takeIf { it.isGeneralSearch }
+    val submission = searchState.submissionId
+    val selectResult: (SelectedOsmPlace) -> Unit = {
+        if (controller.canSelect(submission, it)) onSelect(it)
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(decorFitsSystemWindows = false),
@@ -104,14 +98,25 @@ internal fun OsmSearchDialog(
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
                             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("osm-search-content"),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                CommonPlaceQuery(searchState.query, busy, { query = it; controller.edit(it) },
+                                CommonPlaceQuery(searchState.query, busy, controller::edit,
                                     controller::submit, "osm-search")
+                                generalSearch?.let { GeneralPlaceSearchNotice(it, "osm-search") }
                                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("osm-search-progress"))
                                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("osm-search-error")) }
-                                if (searched && results.isEmpty() && !busy && error == null) Text("Yer bulunamadı. Haritadan bir nokta seçebilirsin.",
-                                    modifier = Modifier.testTag("osm-search-empty"))
+                                if (searched && results.isEmpty() && !busy && error == null) Text(
+                                    if (generalSearch != null) "Genel arama sonucu bulunamadı." else "Yer bulunamadı. Haritadan bir nokta seçebilirsin.",
+                                    modifier = Modifier.testTag("osm-search-empty"),
+                                )
+                                searchState.diagnostic?.let {
+                                    SearchDiagnosticDetails(it, searchState.submissionId, "osm-search")
+                                }
                                 LazyColumn(Modifier.heightIn(max = 320.dp).testTag("osm-search-results"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(results) { place -> CommonPlaceResult(place, onSelect) }
+                                    if (searchState.earlierLocalResults.isNotEmpty()) {
+                                        item { EarlierLocalPlaceSearchHeading() }
+                                        items(searchState.earlierLocalResults) { CommonPlaceResult(it, selectResult) }
+                                    }
+                                    if (generalSearch != null && results.isNotEmpty()) item { GeneralPlaceSearchHeading() }
+                                    items(results) { CommonPlaceResult(it, selectResult) }
                                 }
                                 Text("Arama Nominatim üzerinden yapılır. Sonuçlar © OpenStreetMap katkıcıları.", style = MaterialTheme.typography.bodySmall,
                                     color = Muted, modifier = Modifier.testTag("osm-search-attribution"))

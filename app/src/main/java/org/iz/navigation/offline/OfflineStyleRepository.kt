@@ -58,13 +58,17 @@ class OfflineStyleRepository(directory: File) {
         return result
     }
     @Synchronized fun saveTileKeys(pack: OfflinePack, keys: Set<String>): Boolean = runCatching {
+        requireSaveTileKeys(pack, keys)
+        true
+    }.getOrDefault(false)
+    /** Initial preparation needs the real local failure; callbacks retain the Boolean contract. */
+    @Synchronized internal fun requireSaveTileKeys(pack: OfflinePack, keys: Set<String>) {
         require(keys.size <= MAX_OFFLINE_TILES && keys.all { it.length <= 2000 })
         keys.forEach { OfflineStyleAudit.resourceUrl(it, emptySet()) }
         val payload = JSONArray(keys.sorted()).toString()
         atomic(File(directory, key(pack) + ".tiles"), JSONObject().put("payload", payload)
             .put("sha256", OfflineStyleAudit.sha256(payload.toByteArray(Charsets.UTF_8))).toString().toByteArray(Charsets.UTF_8))
-        true
-    }.getOrDefault(false)
+    }
     @Synchronized fun remove(pack: OfflinePack) {
         val id = key(pack)
         for (suffix in listOf(".style", ".tiles")) {

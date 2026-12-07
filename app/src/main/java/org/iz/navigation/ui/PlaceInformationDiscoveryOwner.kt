@@ -27,11 +27,13 @@ import org.iz.navigation.integration.NearbyFailureException
 import org.iz.navigation.integration.NearbyProbe
 import org.iz.navigation.integration.diagnostic
 
+
 internal data class PlaceInformationDiscoveryState(val open: Boolean = false, val busy: Boolean = false,
     val candidates: List<MapPlaceCandidate> = emptyList(), val selectedRef: OsmRef? = null,
     val hitRefs: Set<OsmRef> = emptySet(), val message: String? = null, val retryable: Boolean = false,
     val outlineBusy: Boolean = false, val outlineRetryable: Boolean = false, val outlineMessage: String? = null,
-    val generation: Long = 0, val identity: Any? = null, val diagnostic: NearbyDiagnostic? = null) {
+    val generation: Long = 0, val identity: Any? = null, val diagnostic: NearbyDiagnostic? = null,
+    val canSearchNominatim: Boolean = false) {
     val visibleCandidates get() = candidates.filter { hitRefs.isEmpty() || it.place.osmRef in hitRefs }
     val selectedCandidate get() = candidates.firstOrNull { it.place.osmRef == selectedRef }
     val choices get() = visibleCandidates.map { it.place }
@@ -44,7 +46,8 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
     private val onSelect: (SelectedOsmPlace) -> Unit, private val identity: () -> Any?,
     private val stillCurrent: () -> Boolean = { true },
     private val outline: (suspend (MapPlaceCandidate) -> MapOutlineReadResult)? = null,
-    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val informationAt: (suspend (Double, Double) -> List<MapPlaceCandidate>)? = null) {
     var state by mutableStateOf(PlaceInformationDiscoveryState())
         private set
     private var generation = 0L
@@ -60,6 +63,18 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
     }
 
     fun tap(latitude: Double, longitude: Double, zoom: Double) {
+        discover(latitude, longitude, zoom, nearby, alternative = false)
+    }
+
+    fun searchNominatim(token: Long) {
+        val read = informationAt ?: return
+        if (!state.canSearchNominatim || state.busy || !accepts(token, state.identity)) return
+        val (lat, lon, zoom) = lastTap ?: return
+        discover(lat, lon, zoom, read, alternative = true)
+    }
+
+    private fun discover(latitude: Double, longitude: Double, zoom: Double,
+        read: suspend (Double, Double) -> List<MapPlaceCandidate>, alternative: Boolean) {
         if (!scope.isActive || !stillCurrent() || !validCoordinate(latitude, longitude)) return
         job?.cancel()
         cancelOutline()
@@ -74,24 +89,40 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         val started = nowMillis()
         job = scope.launch {
             try {
-                val found = withTimeoutOrNull(20_000) { nearby(latitude, longitude) } ?: throw NearbyFailureException(
+                val found = withTimeoutOrNull(20_000) { read(latitude, longitude) } ?: throw NearbyFailureException(
                     NearbyFailure(NearbyCode.ND_DISCOVERY_TIMEOUT, NearbyStage.DISCOVERY))
                 ensureActive()
                 if (!accepts(token, expected)) return@launch
                 val result = rankMapCandidates(found, latitude, longitude)
-                val single = result.candidates.singleOrNull()
+                val single = result.candidates.singleOrNull()?.takeUnless { alternative || it.requiresConfirmation }
                 state = PlaceInformationDiscoveryState(open = single == null, candidates = result.candidates,
                     selectedRef = single?.place?.osmRef,
-                    message = when { result.candidates.isEmpty() -> "Yakında bir OSM yeri veya bina bulunamadı. Yeni OSM mekânı için haritaya uzun basabilirsin."
+                    message = when {
+                        alternative && result.candidates.isEmpty() -> "Nominatim bu noktaya yeterince yakın bir mekân doğrulayamadı."
+                        alternative -> "Nominatim’in önerdiği yeri kontrol edip seç."
+                        result.candidates.isEmpty() -> "Yakında bir OSM yeri veya bina bulunamadı. Yeni OSM mekânı için haritaya uzun basabilirsin."
                         result.capped -> "İlk 50 yer gösteriliyor. Daha belirgin bir noktaya dokunarak daraltabilirsin."
                         else -> null }, generation = token, identity = expected)
                 // One candidate keeps the existing direct information path; no preview geometry read.
                 if (single != null) onSelect(single.place)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (accepts(token, expected)) state = state.copy(busy = false, retryable = true,
-                    diagnostic = NearbyProbe().failure(failure).diagnostic(nowMillis() - started),
-                    message = "Yakındaki yerler alınamadı. Bağlantını kontrol edip yeniden dene.")
+                if (accepts(token, expected)) {
+                    val cause = NearbyProbe().failure(failure)
+                    val diagnostic = cause.diagnostic(nowMillis() - started)
+                    state = state.copy(busy = false, retryable = true, diagnostic = diagnostic,
+                        canSearchNominatim = !alternative && informationAt != null && (cause.code in setOf(NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT) || cause.httpStatus in setOf(502, 504)),
+                        message = when (diagnostic.code) {
+                            NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
+                            NearbyCode.ND_HTTP_REJECTED -> if ((diagnostic.httpStatus ?: 0) in 500..599)
+                                "Harita servisi sorguyu tamamlayamadı (HTTP ${diagnostic.httpStatus}). Biraz sonra aynı noktada yeniden dene."
+                            else "Harita servisi yer sorgusunu kabul etmedi."
+                            NearbyCode.ND_SERVICE_WAIT -> "Harita servisi yeni bir sorgudan önce beklemeni istiyor."
+                            NearbyCode.ND_LOCAL_LIMIT -> "Harita sorgularının kullanım sınırına ulaşıldı."
+                            NearbyCode.ND_INVALID_RESPONSE, NearbyCode.ND_MISSING_RESPONSE -> "Harita servisinin yanıtı okunamadı."
+                            else -> "Yakındaki yerler alınamadı. Nedeni için teknik ayrıntıya bakabilirsin."
+                        })
+                }
             } finally {
                 if (generation == token) { state = state.copy(busy = false); job = null }
             }
