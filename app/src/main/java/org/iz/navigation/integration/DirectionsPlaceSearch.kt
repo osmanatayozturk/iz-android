@@ -49,10 +49,14 @@ internal class DirectionsPlaceSearch(
         if (normalized.length < 2) return emptyList()
         val origin = location()
         val box = origin?.let(DirectionsViewbox::around)
+        val substring = SubstringPlaceSearch.from(normalized, box)
         probe?.hasLocation = origin != null
         probe?.hasViewbox = box != null
         return withContext(Dispatchers.IO) {
-            val places = nominatim.searchForDirections(normalized, box, probe) {
+            val places = nominatim.searchForDirections(normalized, box, probe, substring, searchSubstring = {
+                if (substring == null || substring.box == null && substring.area == null) emptyList()
+                else nearby.searchSubstring(substring, probe?.start(DirectionsSearchService.OVERPASS))
+            }) {
                 if (box == null) emptyList() else nearby.search(normalized, box, probe?.start(DirectionsSearchService.OVERPASS))
             }
             coroutineContext.ensureActive()

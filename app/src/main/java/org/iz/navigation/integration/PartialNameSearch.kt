@@ -14,19 +14,6 @@ import kotlin.coroutines.coroutineContext
 
 internal val partialNameTags = listOf("name", "name:tr", "short_name", "alt_name", "official_name")
 
-// Common venue nouns and their possessive forms. The geographic/name qualifier is user input.
-private val compoundHeads = mapOf("hamam" to "hamamı", "park" to "parkı", "müze" to "müzesi",
-    "okul" to "okulu", "köprü" to "köprüsü", "saray" to "sarayı", "kule" to "kulesi",
-    "bahçe" to "bahçesi", "çeşme" to "çeşmesi")
-
-internal fun turkishCompoundQuery(query: String): String? {
-    val prefix = query.substringBeforeLast(' ', "").trim()
-    if (prefix.length < 2 || prefix.none(Char::isLetter)) return null
-    val head = query.substringAfterLast(' ').lowercase(Locale.forLanguageTag("tr"))
-    val inflected = compoundHeads[head] ?: return null
-    return (query + inflected.removePrefix(head)).takeIf { it.length <= 200 }
-}
-
 /** Literal tokens only. Server filtering is a bounded superset; the phone checks every token again. */
 internal class PartialNameMatcher(query: String) {
     private val words = tokens(normalizeNominatimQuery(query))
@@ -55,7 +42,7 @@ internal class PartialNameMatcher(query: String) {
         return if (words.size == 1) words.single() in candidate else matches(candidate, words)
     }
 
-    fun qualifiedNameTerms(displayName: String, checkActive: () -> Unit): Set<List<String>> = buildSet {
+    fun qualifiedNameTerms(displayName: String, checkActive: () -> Unit, includeLeading: Boolean = true): Set<List<String>> = buildSet {
         if (words.size < 2) return@buildSet
         for (component in displayName.splitToSequence(',').drop(1).take(16)) {
             checkActive()
@@ -63,7 +50,7 @@ internal class PartialNameMatcher(query: String) {
             val qualifier = tokens(component)
             if (qualifier.isEmpty() || qualifier.size >= words.size) continue
             if (words.takeLast(qualifier.size) == qualifier) add(words.dropLast(qualifier.size))
-            if (words.take(qualifier.size) == qualifier) add(words.drop(qualifier.size))
+            if (includeLeading && words.take(qualifier.size) == qualifier) add(words.drop(qualifier.size))
         }
     }
 
@@ -71,6 +58,18 @@ internal class PartialNameMatcher(query: String) {
         if (terms.isEmpty()) return false
         val candidate = tokens(name)
         return terms.any { matches(candidate, it) }
+    }
+
+    fun matchesExactQualifiedName(name: String, terms: Set<List<String>>) = tokens(name) in terms
+
+    fun matchesHouseAddress(display: String): Boolean {
+        if (words.size < 2) return false
+        val number = words.last()
+        if (!houseNumber.matches(number)) return false
+        val street = words.dropLast(1)
+        val components = display.splitToSequence(',').take(16).filter { it.length <= 256 }.map(::tokens).toList()
+        return components.any { it == street + number || it == listOf(number) + street } ||
+            street in components && listOf(number) in components
     }
 
     private fun matches(candidate: List<String>, words: List<String>, allowStandaloneInitials: Boolean = false): Boolean {
@@ -91,6 +90,11 @@ internal class PartialNameMatcher(query: String) {
     }
 
     fun overpassQuery(box: DirectionsViewbox): String {
+        val escaped = overpassNamePattern().replace("\\", "\\\\").replace("\"", "\\\"")
+        return "[out:json][timeout:12][maxsize:16777216];nwr(${box.overpassValue})[~\"^(name|name:tr|short_name|alt_name|official_name)$\"~\"$escaped\",i];out center tags 50;"
+    }
+
+    fun overpassNamePattern(): String {
         check(canSearchNearby)
         // At most six tokens and eight wildcards. POSIX regex.h may operate on UTF-8 bytes:
         // use literal alternatives, never a multibyte bracket class or Unicode escape.
@@ -105,19 +109,15 @@ internal class PartialNameMatcher(query: String) {
                 "($literal|$initials)"
             } else literal
         }
-        val regex = if (words.size == 1) "(^|[^A-Za-z0-9])" + patterns.single() else patterns.joinToString(".*")
-        val escaped = regex.replace("\\", "\\\\").replace("\"", "\\\"")
-        return "[out:json][timeout:12][maxsize:16777216];nwr(${box.overpassValue})[~\"^(name|name:tr|short_name|alt_name|official_name)$\"~\"$escaped\",i];out center tags 50;"
+        return if (words.size == 1) "(^|[^A-Za-z0-9])" + patterns.single() else patterns.joinToString(".*")
     }
 
     private fun isInitials(word: String) = word.length in 2..4 && word.all(Char::isLetter)
-    private fun letterPattern(letter: Char): String = when (letter) {
-        'a' -> "(a|A|â|Â)"; 'c' -> "(c|C|ç|Ç)"; 'g' -> "(g|G|ğ|Ğ)"; 'i' -> "(i|I|ı|İ|î|Î)"
-        'o' -> "(o|O|ö|Ö)"; 's' -> "(s|S|ş|Ş)"; 'u' -> "(u|U|ü|Ü|û|Û)"; else -> letter.toString()
-    }
+    private fun letterPattern(letter: Char): String = turkishNameLetters[letter] ?: letter.toString()
 
     companion object {
         private val stopWords = setOf("ve", "ile")
+        private val houseNumber = Regex("[0-9]+[a-z]?")
         private fun tokens(value: String): List<String> {
             val folded = Normalizer.normalize(value.lowercase(Locale.ROOT).replace('ı', 'i'), Normalizer.Form.NFD)
                 .replace(Regex("\\p{M}+"), "")
@@ -134,22 +134,42 @@ internal class PartialNameOverpassSearch(
     private val writeCache: (String, String) -> Unit,
     private val execute: suspend (query: String, endpoint: String) -> String,
 ) {
-    suspend fun search(query: String, box: DirectionsViewbox, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> = mutex.withLock {
-        val context = coroutineContext
+    suspend fun search(query: String, box: DirectionsViewbox, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> {
         val matcher = PartialNameMatcher(query)
-        if (!matcher.canSearchNearby) return@withLock emptyList()
+        if (!matcher.canSearchNearby) return emptyList()
+        return read("directions-partial:v2", normalizeNominatimQuery(query) + ":" + box.value, diagnostic,
+            buildQuery = { matcher.overpassQuery(box) }) { json -> parsePartialNamePage(json, matcher::matches) }
+    }
+
+    suspend fun searchSubstring(search: SubstringPlaceSearch, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> {
+        val scope = search.box?.value ?: search.area?.value ?: return emptyList()
+        val scopeType = if (search.box != null) "box" else "area"
+        return read("directions-substring:v1", "$scopeType:$scope:" + search.hasInitials + ":" + search.name.value, diagnostic,
+            buildQuery = { search.overpassQuery() }) { json ->
+            parsePartialNamePage(json, search::matches, search.box, search.area)
+        }
+    }
+
+    private suspend fun read(
+        cacheVersion: String,
+        keySuffix: String,
+        diagnostic: DirectionsSearchProbe.Read?,
+        buildQuery: () -> String,
+        parse: (String) -> PartialNamePage,
+    ): List<SelectedOsmPlace> = mutex.withLock {
+        val context = coroutineContext
         val configured = endpoint()
         fun checkCurrent() {
             context.ensureActive()
             if (endpoint() != configured) throw CancellationException("Harita servisi değişti; eski yanıt iptal edildi.")
         }
         checkCurrent()
-        val key = "directions-partial:v2:$configured:${normalizeNominatimQuery(query)}:${box.value}"
-        val cached = readCached(key)?.let { json -> runCatching { parsePartialNamePage(json, matcher) }.getOrNull() }
+        val key = "$cacheVersion:$configured:$keySuffix"
+        val cached = readCached(key)?.let { json -> runCatching { parse(json) }.getOrNull() }
         checkCurrent()
-        val json = if (cached == null) execute(matcher.overpassQuery(box), configured) else null
+        val json = if (cached == null) execute(buildQuery(), configured) else null
         checkCurrent()
-        val page = cached ?: parsePartialNamePage(requireNotNull(json), matcher)
+        val page = cached ?: parse(requireNotNull(json))
         checkCurrent()
         if (json != null) writeCache(key, json)
         checkCurrent()
@@ -159,26 +179,32 @@ internal class PartialNameOverpassSearch(
 }
 
 internal fun parsePartialNamePlaces(json: String, matcher: PartialNameMatcher): List<SelectedOsmPlace> =
-    parsePartialNamePage(json, matcher).places
+    parsePartialNamePage(json, matcher::matches).places
 
 private data class PartialNamePage(val places: List<SelectedOsmPlace>, val rawCount: Int)
 
-private fun parsePartialNamePage(json: String, matcher: PartialNameMatcher): PartialNamePage {
+private fun parsePartialNamePage(
+    json: String,
+    matches: (String) -> Boolean,
+    box: DirectionsViewbox? = null,
+    area: SubstringNameMatcher? = null,
+): PartialNamePage {
     require(json.toByteArray(Charsets.UTF_8).size <= 512_000)
     val root = JSONObject(json)
     require(!root.has("remark") || root.opt("remark") == "") { "Harita sorgusu tamamlanamadı." }
     require(!root.has("error") && !root.has("errors")) { "Harita sorgusu tamamlanamadı." }
     val elements = requireNotNull(root.optJSONArray("elements")) { "Harita yanıtı eksik." }
-    require(elements.length() <= 50) { "Harita yanıtı aday sınırını aştı." }
-    val places = (0 until elements.length()).mapNotNull { index ->
+    val scope = if (area != null && elements.length() != 0) readSubstringScope(elements.getJSONObject(0), area) else null
+    val first = if (scope != null) 1 else 0
+    require(elements.length() - first <= 50) { "Harita yanıtı aday sınırını aştı." }
+    val places = (first until elements.length()).mapNotNull { index ->
         val item = elements.getJSONObject(index)
         val type = when (item.getString("type")) {
             "node" -> OsmType.NODE; "way" -> OsmType.WAY; "relation" -> OsmType.RELATION
             else -> throw IllegalArgumentException("Geçersiz harita nesnesi.")
         }
-        val rawId = item.get("id")
-        require(rawId is Number && rawId.toDouble().isFinite() && rawId.toDouble() == rawId.toLong().toDouble())
-        val id = rawId.toLong().also { require(it > 0) }
+        val id = readPartialOsmId(item)
+        if (scope != null && type == OsmType.RELATION && id == scope.id) return@mapNotNull null
         val position = if (type == OsmType.NODE) item else item.getJSONObject("center")
         require(position.opt("lat") is Number && position.opt("lon") is Number)
         val lat = position.getDouble("lat"); val lon = position.getDouble("lon")
@@ -188,12 +214,40 @@ private fun parsePartialNamePage(json: String, matcher: PartialNameMatcher): Par
         fun tag(key: String) = (tags.opt(key) as? String)?.takeIf { it.isNotBlank() }
         val names = partialNameTags.flatMap { tag(it)?.split(';').orEmpty() }
         require(names.isNotEmpty()) { "Harita nesnesinin adı eksik." }
-        if (names.none(matcher::matches)) return@mapNotNull null
+        if (names.none(matches)) return@mapNotNull null
         val name = tag("name:tr") ?: tag("name") ?: names.first()
         val street = listOfNotNull(tag("addr:street"), tag("addr:housenumber")).joinToString(" ")
         val address = tag("addr:full") ?: listOfNotNull(street.takeIf(String::isNotBlank), tag("addr:district"),
             tag("addr:city"), tag("addr:province")).joinToString(", ").takeIf(String::isNotBlank)
-        SelectedOsmPlace(name, lat, lon, OsmRef(type, id), address)
+        val place = SelectedOsmPlace(name, lat, lon, OsmRef(type, id), address)
+        place.takeIf { (box == null || box.contains(it)) && (scope == null || scope.contains(lat, lon)) }
     }
-    return PartialNamePage(places, elements.length())
+    return PartialNamePage(places, elements.length() - first)
+}
+
+private fun readPartialOsmId(item: JSONObject): Long {
+    val rawId = item.get("id")
+    require(rawId is Number)
+    return requireNotNull(rawId.toString().toLongOrNull()).also { require(it > 0) }
+}
+
+private data class SubstringAreaScope(val id: Long, val latitude: ClosedFloatingPointRange<Double>,
+                                      val longitude: ClosedFloatingPointRange<Double>) {
+    fun contains(lat: Double, lon: Double) = lat in latitude && lon in longitude
+}
+
+private fun readSubstringScope(row: JSONObject, area: SubstringNameMatcher): SubstringAreaScope {
+    require(row.getString("type") == "relation")
+    val id = readPartialOsmId(row)
+    val tags = row.getJSONObject("tags")
+    require(tags.optString("boundary") == "administrative" && tags.optString("admin_level") in substringAdminLevels)
+    require(partialNameTags.any { tag -> (tags.opt(tag) as? String)?.split(';')?.any(area::matchesExactly) == true })
+    val bounds = row.getJSONObject("bounds")
+    require(listOf("minlat", "minlon", "maxlat", "maxlon").all { bounds.opt(it) is Number })
+    val south = bounds.getDouble("minlat")
+    val north = bounds.getDouble("maxlat")
+    val west = bounds.getDouble("minlon")
+    val east = bounds.getDouble("maxlon")
+    require(validCoordinate(south, west) && validCoordinate(north, east) && south < north && west < east)
+    return SubstringAreaScope(id, south..north, west..east)
 }

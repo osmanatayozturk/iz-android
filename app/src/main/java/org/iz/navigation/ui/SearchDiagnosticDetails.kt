@@ -60,7 +60,12 @@ internal fun GeneralPlaceSearchNotice(diagnostic: DirectionsSearchDiagnostic, pr
         QuickSearchLocationReason.NO_USABLE_FIX, QuickSearchLocationReason.AVAILABLE, null ->
             "Kullanılabilir konum alınamadı."
     }
-    Text("$explanation Yer adının yanına şehir veya ilçe ekleyip yeniden ara.",
+    val scope = if (diagnostic.attempts.any { it.service == DirectionsSearchService.OVERPASS }) {
+        "Parçalı ad aramasında sorguda yazılan yer adı kullanılır."
+    } else {
+        "Yer adının yanına şehir veya ilçe ekleyip yeniden ara."
+    }
+    Text("$explanation $scope",
         Modifier.testTag("$prefix-general-notice").semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.bodySmall)
 }
@@ -84,6 +89,5 @@ private val DirectionsSearchService.label: String
         DirectionsSearchService.NOMINATIM_FIRST -> "Nominatim · İlk sayfa"
         DirectionsSearchService.NOMINATIM_CONTINUATION -> "Nominatim · Devam sayfası"
         DirectionsSearchService.NOMINATIM_BOUNDED -> "Nominatim · Yerel arama"
-        DirectionsSearchService.NOMINATIM_COMPOUND -> "Nominatim · Tamlamalı ad"
         DirectionsSearchService.OVERPASS -> "Overpass · Yerel ad araması"
     }
