@@ -150,10 +150,15 @@ internal class PhotonSearch(
             .followSslRedirects(false)
             .addNetworkInterceptor { chain ->
                 val response = chain.proceed(chain.request())
-                // OkHttp can repeat 503 on Retry-After: 0 even with connection retries disabled.
-                if (response.code == 503 && response.header("Retry-After") == "0")
-                    response.newBuilder().header("Retry-After", "60").build()
-                else response
+                val hint = response.header("Retry-After")
+                if (response.code != 503 || hint.isNullOrEmpty() || !hint.all { it in '0'..'9' }) {
+                    return@addNetworkInterceptor response
+                }
+                // OkHttp 4 parses delta-seconds as an Int before delivering the 503.
+                val digits = hint.trimStart('0')
+                val seconds = if (digits.isEmpty()) DEMO_WAIT_MILLIS / 1_000 else
+                    (digits.toIntOrNull() ?: Int.MAX_VALUE).toLong()
+                response.newBuilder().header("Retry-After", seconds.toString()).build()
             }
             .build()
 

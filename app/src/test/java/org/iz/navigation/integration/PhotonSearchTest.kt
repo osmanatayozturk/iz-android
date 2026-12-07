@@ -7,10 +7,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runTest
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import okio.Timeout
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
@@ -18,6 +21,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhotonSearchTest {
+    @Test fun unavailableResponseConsumesOneHttpRequestAndKeepsTheWait() = runTest {
+        val field = PhotonSearch::class.java.getDeclaredField("photonHttp").apply { isAccessible = true }
+        val client = field.get(null) as OkHttpClient
+        val cases = listOf("00" to 60L, "000120" to 120L, "2147483648" to 86_400L,
+            "9".repeat(24) to 86_400L)
+        for ((hint, expectedSeconds) in cases) {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", hint))
+                server.enqueue(MockResponse().setResponseCode(200).setBody(collection()))
+                val localUrl = server.url("/api/")
+                val photon = PhotonSearch(newCall = { request ->
+                    client.newCall(request.newBuilder().url(localUrl).build())
+                })
+                val before = System.currentTimeMillis()
+                val failure = runCatching { photon.search("Park Yolu") }.exceptionOrNull() as NearbyFailureException
+                val after = System.currentTimeMillis()
+                assertEquals(503, failure.failure.httpStatus)
+                assertEquals(NearbyStage.HTTP, failure.failure.stage)
+                val wait = expectedSeconds * 1_000
+                assertTrue(requireNotNull(failure.failure.waitUntilMillis) in (before + wait)..(after + wait))
+                val blocked = runCatching { photon.search("Park Yolu") }.exceptionOrNull() as NearbyFailureException
+                assertEquals(NearbyCode.ND_SERVICE_WAIT, blocked.failure.code)
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
     @Test fun sendsOnlyEscapedTextAndLimitOnTheFixedHttpsEndpointAndCachesExactQuery() = runTest {
         val transport = Transport()
         val photon = PhotonSearch(transport::call) { 0L }
