@@ -449,6 +449,20 @@ class DirectionsPartialSearchTest {
     }
 
     private fun fixture(primary: String = "[]", secondary: String = "{\"elements\":[]}") = Fixture(temporary.newFolder(), primary, secondary)
+
+    @Test fun qualifiedAliasUsesOnlyTheBoundedAddressAndNamePrefixes() = runTest {
+        suspend fun secondMethod(aliasesBefore: Int, addressPartsBefore: Int): String {
+            val display = "Merkez," + "Bölge,".repeat(addressPartsBefore) + "Ankara"
+            val row = JSONArray(primary("Merkez", lat = 41.0, lon = 29.0, display = display)).getJSONObject(0)
+            row.put("namedetails", JSONObject().put("alt_name", "Mekan;".repeat(aliasesBefore) + "Galeri"))
+            val f = fixture(JSONArray().put(row).toString())
+            f.search("Galeri Ankara")
+            return f.requests.single { it !== f.requests.first() }.method
+        }
+        assertEquals("GET", secondMethod(30, 15))
+        assertEquals("POST", secondMethod(31, 15))
+        assertEquals("POST", secondMethod(30, 16))
+    }
     private fun saved(name: String) = javaClass.getResource("/partial-search/$name.json")!!.readText()
     private fun rows(response: String): List<JSONObject> = JSONObject(response).getJSONArray("elements").let { elements ->
         List(elements.length(), elements::getJSONObject)

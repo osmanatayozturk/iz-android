@@ -55,14 +55,22 @@ internal class PartialNameMatcher(query: String) {
         return if (words.size == 1) words.single() in candidate else matches(candidate, words)
     }
 
-    fun matchesQualifiedName(name: String, displayName: String): Boolean {
-        val candidate = tokens(name)
-        return displayName.split(',').drop(1).any { component ->
+    fun qualifiedNameTerms(displayName: String, checkActive: () -> Unit): Set<List<String>> = buildSet {
+        if (words.size < 2) return@buildSet
+        for (component in displayName.splitToSequence(',').drop(1).take(16)) {
+            checkActive()
+            if (component.length > 256) continue
             val qualifier = tokens(component)
-            qualifier.isNotEmpty() && qualifier.size < words.size &&
-                (words.takeLast(qualifier.size) == qualifier && matches(candidate, words.dropLast(qualifier.size)) ||
-                    words.take(qualifier.size) == qualifier && matches(candidate, words.drop(qualifier.size)))
+            if (qualifier.isEmpty() || qualifier.size >= words.size) continue
+            if (words.takeLast(qualifier.size) == qualifier) add(words.dropLast(qualifier.size))
+            if (words.take(qualifier.size) == qualifier) add(words.drop(qualifier.size))
         }
+    }
+
+    fun matchesQualifiedName(name: String, terms: Set<List<String>>): Boolean {
+        if (terms.isEmpty()) return false
+        val candidate = tokens(name)
+        return terms.any { matches(candidate, it) }
     }
 
     private fun matches(candidate: List<String>, words: List<String>, allowStandaloneInitials: Boolean = false): Boolean {

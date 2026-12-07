@@ -107,10 +107,12 @@ internal class NominatimSearch(
             val matcher = if (directions) PartialNameMatcher(normalized) else null
             val compound = if (directions) turkishCompoundQuery(normalized) else null
             val compoundMatcher = compound?.let(::PartialNameMatcher)
+            val context = coroutineContext
+            val checkActive = { context.ensureActive() }
             val tryCompound = compoundMatcher != null && matcher != null && firstPage.rows.none { row ->
-                row.names.any { matcher.matchesWholeTokens(it) || compoundMatcher.matchesWholeTokens(it) }
+                row.anyName(checkActive) { matcher.matchesWholeTokens(it) || compoundMatcher.matchesWholeTokens(it) }
             }
-            if (matcher != null && (tryCompound || !firstPage.hasSuitableMatch(matcher, viewbox))) {
+            if (matcher != null && (tryCompound || !firstPage.hasSuitableMatch(matcher, viewbox, checkActive))) {
                 val fallback = if (tryCompound || viewbox != null && matcher.canSearchNearby) {
                     try {
                         coroutineContext.ensureActive()
@@ -118,13 +120,13 @@ internal class NominatimSearch(
                         if (tryCompound) {
                             page(searchUrl(service, requireNotNull(compound), directions = true), directions, ::checkCurrent,
                                 probe?.start(DirectionsSearchService.NOMINATIM_COMPOUND)) { row ->
-                                row.place.osmRef != null && row.names.any(requireNotNull(compoundMatcher)::matchesWholeTokens)
+                                row.place.osmRef != null && row.anyName(checkActive, requireNotNull(compoundMatcher)::matchesWholeTokens)
                             }.places
-                        } else if (viewbox != null && (matcher.isSingleToken || firstPage.hasWholeTokenName(matcher))) {
+                        } else if (viewbox != null && (matcher.isSingleToken || firstPage.hasWholeTokenName(matcher, checkActive))) {
                             val bounded = service.newBuilder().setQueryParameter("bounded", "1").build()
                             page(searchUrl(bounded, normalized, directions = true), directions, ::checkCurrent,
                                 probe?.start(DirectionsSearchService.NOMINATIM_BOUNDED)) { row ->
-                                viewbox.contains(row.place) && row.names.any(matcher::matches)
+                                viewbox.contains(row.place) && row.anyName(checkActive, matcher::matches)
                             }.places
                         } else nearby()
                     } catch (cancelled: CancellationException) { throw cancelled }
@@ -173,41 +175,61 @@ internal class NominatimSearch(
     private fun distinctPlaces(places: List<SelectedOsmPlace>) =
         places.distinctBy { it.osmRef ?: Triple(it.name, it.latitude, it.longitude) }
 
-    private data class SearchRow(val place: SelectedOsmPlace, val names: List<String>, val geographicArea: Boolean)
+    private data class SearchRow(val place: SelectedOsmPlace, val names: List<String>, val geographicArea: Boolean) {
+        inline fun anyName(checkActive: () -> Unit, matches: (String) -> Boolean) = names.any {
+            checkActive()
+            matches(it)
+        }
+    }
 
     private data class Page(val rows: List<SearchRow>, val rawCount: Int) {
         val places = rows.map(SearchRow::place)
 
-        fun hasWholeTokenName(matcher: PartialNameMatcher) =
-            rows.any { row -> row.names.any(matcher::matchesWholeTokens) }
+        fun hasWholeTokenName(matcher: PartialNameMatcher, checkActive: () -> Unit) =
+            rows.any { row -> row.anyName(checkActive, matcher::matchesWholeTokens) }
 
-        fun hasSuitableMatch(matcher: PartialNameMatcher, viewbox: DirectionsViewbox?): Boolean = rows.any { row ->
-            val display = row.place.displayName.orEmpty()
+        fun hasSuitableMatch(matcher: PartialNameMatcher, viewbox: DirectionsViewbox?, checkActive: () -> Unit): Boolean = rows.any { row ->
+            checkActive()
+            val display = row.place.displayName?.takeIf { it.length <= 2048 }.orEmpty()
             if (viewbox == null || !matcher.canSearchNearby) {
-                row.names.any(matcher::matchesWithoutLocalBias) || matcher.matchesWithoutLocalBias(display)
+                row.anyName(checkActive, matcher::matchesWithoutLocalBias) || matcher.matchesWithoutLocalBias(display)
             } else {
                 val nearby = viewbox.contains(row.place)
-                row.names.any { name ->
+                val terms = matcher.qualifiedNameTerms(display, checkActive)
+                row.anyName(checkActive) { name ->
                     (nearby && matcher.matchesNearbyName(name)) ||
                         (row.geographicArea && matcher.matchesExactly(name)) ||
-                        matcher.matchesQualifiedName(name, display)
+                        matcher.matchesQualifiedName(name, terms)
                 }
             }
         }
     }
 
-    private fun parsePage(json: String): Page {
+    private suspend fun parsePage(json: String): Page {
+        val context = coroutineContext
+        context.ensureActive()
         val array = JSONArray(json)
-        val selected = (0 until array.length()).asSequence().mapNotNull { index ->
+        val selected = (0 until minOf(64, array.length())).asSequence().mapNotNull { index ->
+            context.ensureActive()
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val place = parseNominatimPlaces(JSONArray().put(item).toString()).firstOrNull() ?: return@mapNotNull null
             item to place
         }.take(10).toList()
         return Page(selected.map { (item, place) ->
-            val names = listOf(place.name) +
-                partialNameTags.flatMap { key ->
-                    (item.optJSONObject("namedetails")?.opt(key) as? String)?.split(';').orEmpty()
+            context.ensureActive()
+            val details = item.optJSONObject("namedetails")
+            val names = buildList {
+                if (place.name.length <= 256) add(place.name)
+                for (key in partialNameTags) {
+                    val field = details?.opt(key) as? String ?: continue
+                    if (field.length > 2048) continue
+                    for (alias in field.splitToSequence(';').take(32)) {
+                        context.ensureActive()
+                        if (size == 32) break
+                        if (alias.length in 1..256 && alias.isNotBlank()) add(alias)
+                    }
                 }
+            }
             val category = item.optString("category")
             val type = item.optString("type")
             val geographicArea = category == "place" && type in geographicPlaceTypes ||
