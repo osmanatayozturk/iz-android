@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runTest
+import okhttp3.Headers
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -19,8 +20,42 @@ import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 class PhotonSearchTest {
+    @Test fun everyServiceUnavailableUsesAFixedTransportHintAndOnlyTheOriginalValidDelay() = runTest {
+        val deadline = Instant.ofEpochSecond(Instant.now().epochSecond + 300)
+        val date = DateTimeFormatter.RFC_1123_DATE_TIME.format(deadline.atZone(ZoneOffset.UTC))
+        val field = PhotonSearch::class.java.getDeclaredField("photonHttp").apply { isAccessible = true }
+        val seenHints = java.util.concurrent.atomic.AtomicReference<List<String>>()
+        val client = (field.get(null) as OkHttpClient).newBuilder().addInterceptor { chain ->
+            chain.proceed(chain.request()).also { seenHints.set(it.headers.values("Retry-After")) }
+        }.build()
+        for (hint in listOf(null, "invalid", "\u0660", "00300", date)) {
+            seenHints.set(emptyList())
+            MockWebServer().use { server ->
+                val headers = Headers.Builder()
+                if (hint != null) headers.addUnsafeNonAscii("Retry-After", hint)
+                server.enqueue(MockResponse().setResponseCode(503).setHeaders(headers.build()).setBody(""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody(collection()))
+                val url = server.url("/api/")
+                val photon = PhotonSearch(newCall = { client.newCall(it.newBuilder().url(url).build()) })
+                val started = System.currentTimeMillis()
+                val failure = runCatching { photon.search("Park Yolu") }.exceptionOrNull() as NearbyFailureException
+                val finished = System.currentTimeMillis()
+                val until = requireNotNull(failure.failure.waitUntilMillis)
+                assertEquals(503, failure.failure.httpStatus)
+                assertEquals(1, server.requestCount)
+                assertEquals(listOf("60"), seenHints.get())
+                if (hint == date) assertTrue(until in (deadline.toEpochMilli() - 1_000)..(deadline.toEpochMilli() + 1_000))
+                else if (hint == "00300") assertTrue(until in (started + 300_000)..(finished + 300_000))
+                else assertTrue(until in (started + 60_000)..(finished + 60_000))
+            }
+        }
+    }
+
     @Test fun unavailableResponseConsumesOneHttpRequestAndKeepsTheWait() = runTest {
         val field = PhotonSearch::class.java.getDeclaredField("photonHttp").apply { isAccessible = true }
         val client = field.get(null) as OkHttpClient

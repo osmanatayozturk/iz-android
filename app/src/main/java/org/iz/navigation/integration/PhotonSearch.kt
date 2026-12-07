@@ -29,6 +29,7 @@ internal class PhotonSearch(
     private val elapsedMillis: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
 ) {
     private data class Cached(val expiresAt: Long, val page: PhotonPage)
+    private class ServiceWait(var millis: Long? = null)
 
     private val lock = Mutex()
     private val cache = LinkedHashMap<String, Cached>(MAX_CACHE_ENTRIES, 0.75f, true)
@@ -54,6 +55,7 @@ internal class PhotonSearch(
                 val url = PHOTON_ENDPOINT.newBuilder().addQueryParameter("q", search.text)
                     .addQueryParameter("limit", RESULT_LIMIT.toString()).build()
                 val request = Request.Builder().url(url).header("User-Agent", osmUserAgent)
+                    .tag(ServiceWait::class.java, ServiceWait())
                     .header("Accept", "application/geo+json, application/json").get().build()
                 val page = execute(request, search, probe)
                 context.ensureActive()
@@ -106,8 +108,12 @@ internal class PhotonSearch(
                             if (!continuation.isActive) return
                             probe.httpStatus = it.code
                             if (!it.isSuccessful) {
-                                val wait = if (it.code == 429 || it.code == 503)
-                                    System.currentTimeMillis() + maxOf(DEMO_WAIT_MILLIS, retryAfterMillis(it)) else null
+                                val wait = when (it.code) {
+                                    429 -> System.currentTimeMillis() + maxOf(DEMO_WAIT_MILLIS, retryAfterMillis(it))
+                                    503 -> System.currentTimeMillis() +
+                                        (request.tag(ServiceWait::class.java)?.millis ?: serviceWaitMillis(it))
+                                    else -> null
+                                }
                                 val code = if (it.code == 429) NearbyCode.ND_SERVICE_WAIT else NearbyCode.ND_HTTP_REJECTED
                                 throw NearbyFailureException(NearbyFailure(code, NearbyStage.HTTP, it.code, wait,
                                     if (wait == null) emptyList() else listOf(NearbyLimit.SERVICE_WAIT)))
@@ -150,17 +156,26 @@ internal class PhotonSearch(
             .followSslRedirects(false)
             .addNetworkInterceptor { chain ->
                 val response = chain.proceed(chain.request())
-                val hint = response.header("Retry-After")
-                if (response.code != 503 || hint.isNullOrEmpty() || !hint.all { it in '0'..'9' }) {
-                    return@addNetworkInterceptor response
-                }
-                // OkHttp 4 parses delta-seconds as an Int before delivering the 503.
-                val digits = hint.trimStart('0')
-                val seconds = if (digits.isEmpty()) DEMO_WAIT_MILLIS / 1_000 else
-                    (digits.toIntOrNull() ?: Int.MAX_VALUE).toLong()
-                response.newBuilder().header("Retry-After", seconds.toString()).build()
+                if (response.code != 503) return@addNetworkInterceptor response
+                // Keep only the app's duration on this call. OkHttp always sees a positive ASCII value.
+                chain.request().tag(ServiceWait::class.java)?.millis = serviceWaitMillis(response)
+                response.newBuilder().header("Retry-After", "60").build()
             }
             .build()
+
+        fun serviceWaitMillis(response: Response): Long {
+            val hint = response.header("Retry-After") ?: return DEMO_WAIT_MILLIS
+            if (hint.isEmpty() || hint.any { it !in ' '..'~' }) return DEMO_WAIT_MILLIS
+            if (hint.all { it in '0'..'9' }) {
+                val digits = hint.trimStart('0')
+                if (digits.isEmpty()) return DEMO_WAIT_MILLIS
+                val seconds = digits.toLongOrNull() ?: Long.MAX_VALUE
+                return seconds.coerceIn(60, 86_400) * 1_000L
+            }
+            // HTTP dates start with a weekday. Signed numbers and other invalid hints use the default.
+            return if (hint.first().isLetter()) maxOf(DEMO_WAIT_MILLIS, retryAfterMillis(response))
+                else DEMO_WAIT_MILLIS
+        }
 
         fun cacheKey(query: String): String = MessageDigest.getInstance("SHA-256")
             .digest(query.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
