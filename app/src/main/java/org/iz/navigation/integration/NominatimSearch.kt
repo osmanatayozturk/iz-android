@@ -136,8 +136,13 @@ internal class NominatimSearch(
                                 row.anyName(checkActive, substring.name::matches) }
                         }.places
                     } else searchSubstring()
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { checkActive(); emptyList() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    checkActive()
+                    probe?.partialSearchFailed = true
+                    emptyList()
+                }
                 checkActive()
                 checkCurrent()
                 return@withLock distinctPlaces(first + matches)

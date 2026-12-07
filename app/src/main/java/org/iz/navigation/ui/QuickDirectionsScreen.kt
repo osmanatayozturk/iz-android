@@ -376,7 +376,7 @@ private fun QuickDestinationPicker(state: OsmSearchUiState, places: List<Place>,
         }
         if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error) } }
-        if (state.searched && state.results.isEmpty()) item {
+        if (state.searched && state.results.isEmpty() && state.error == null) item {
             Text(if (generalSearch != null) "Genel arama sonucu bulunamadı." else "Yer bulunamadı. Başka bir ad veya adres dene.")
         }
         state.diagnostic?.let { diagnostic ->

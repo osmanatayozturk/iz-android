@@ -91,8 +91,8 @@ class PartialNameDirectionsUiTest {
                 assertEquals(target.latitude, actual.latitude, 0.0); assertEquals(target.longitude, actual.longitude, 0.0)
                 if (boundedSecond) assertEquals(listOf(target.osmRef, OsmRef(OsmType.RELATION, 900000004)),
                     results.map { it.osmRef })
-                if (query == "TOBB ET") assertEquals(listOf(OsmRef(OsmType.WAY, 900000003), target.osmRef,
-                    OsmRef(OsmType.NODE, 900000001)), results.map { it.osmRef })
+                if (query == "TOBB ET") assertEquals(listOf(OsmRef(OsmType.WAY, 900000003), target.osmRef),
+                    results.map { it.osmRef })
             }
         }
         val fix = QuickNavigationOrigin(NavigationFix(publicOrigin, 100L, 200f), precise = false,

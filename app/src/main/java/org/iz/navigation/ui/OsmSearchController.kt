@@ -10,6 +10,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.integration.DirectionsSearchDiagnostic
+import org.iz.navigation.integration.DirectionsSearchResult
 import org.iz.navigation.integration.DirectionsViewbox
 import org.iz.navigation.integration.OsmServiceException
 import org.iz.navigation.navigation.QuickSearchLocationResult
@@ -78,6 +79,8 @@ internal class OsmSearchController private constructor(
                             .distinctBy { it.osmRef }
                     }
                     mutable.value = mutable.value.copy(results = results, searched = true, diagnostic = summary,
+                        error = if (summary?.result == DirectionsSearchResult.INCOMPLETE)
+                            "Parçalı arama tamamlanamadı. Yeniden denemek için Ara düğmesine dokun." else null,
                         earlierLocalResults = earlierLocalResults(summary, results))
                 }
             }

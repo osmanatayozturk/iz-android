@@ -303,6 +303,30 @@ class DirectionsPartialSearchTest {
         }
     }
 
+    @Test fun diagnosticsDistinguishSuccessfulEmptyFromAnIncompleteSubstringSearch() = runTest {
+        val cases = listOf(
+            Triple(false, 200, DirectionsSearchResult.EMPTY),
+            Triple(false, 502, DirectionsSearchResult.INCOMPLETE),
+            Triple(true, 502, DirectionsSearchResult.INCOMPLETE),
+        )
+        for ((hasFirstMatch, secondaryStatus, expected) in cases) {
+            val first = if (hasFirstMatch) primary("Keçiören Hamamı", 14170085798L) else "[]"
+            val f = fixture(first)
+            f.secondaryStatus = secondaryStatus
+            val reports = mutableListOf<DirectionsSearchDiagnostic>()
+            val results = f.search("Keçiören Hama", diagnostic = { reports.add(it) })
+            val expectedIds = if (hasFirstMatch) listOf(14170085798L) else emptyList()
+            assertEquals(expectedIds, results.map { it.osmRef!!.id })
+            assertEquals(listOf("GET", "POST"), f.requests.map { it.method })
+            val report = reports.single()
+            assertEquals(expected, report.result)
+            assertEquals(expectedIds.size, report.resultCount)
+            assertEquals(listOf(DirectionsSearchService.NOMINATIM_FIRST, DirectionsSearchService.OVERPASS),
+                report.attempts.map { it.service })
+            assertEquals(if (secondaryStatus == 200) 0 else null, report.attempts.last().rawCount)
+        }
+    }
+
     @Test fun secondary406429502503AndTimeoutPreservePrimaryWithoutRetry() = runTest {
         for (status in listOf(406, 429, 502, 503)) {
             val f = fixture(primary = primary("TOBB ETÜ")); f.secondaryStatus = status

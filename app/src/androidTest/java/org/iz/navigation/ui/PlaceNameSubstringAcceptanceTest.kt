@@ -41,6 +41,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -126,6 +127,47 @@ class PlaceNameSubstringAcceptanceTest {
         selectAndCheckVehiclePicker(GABO_NAME)
     }
 
+    @Test fun incompleteSecondSearchShowsRetryAndKeepsItsFirstPlaceSelectable() {
+        val warning = "Parçalı arama tamamlanamadı. Yeniden denemek için Ara düğmesine dokun."
+        val empty = "Yer bulunamadı. Başka bir ad veya adres dene."
+        val query = "Keçiören Hama"
+        val firstPage = JSONArray().put(nominatimRow(HAMAM, HAMAM_NAME)).toString()
+        val fixture = SearchFixture(
+            overpass = overpassRows(),
+            primaryReply = { attempt -> if (attempt == 1) firstPage else "[]" },
+            nearbyReply = { attempt ->
+                if (attempt == 1) throw IOException("Synthetic Overpass failure")
+                overpassRows()
+            },
+        )
+        val first = submit(query, QuickSearchLocationResult(PUBLIC_ORIGIN, QuickSearchLocationReason.AVAILABLE), fixture)
+
+        assertEquals(listOf(node(HAMAM)), first.map { it.osmRef })
+        assertEquals(DirectionsSearchResult.INCOMPLETE, fixture.diagnostic.get()?.result)
+        val list = compose.onNodeWithTag("quick-destinations")
+        list.performScrollToNode(hasText(warning))
+        compose.onNodeWithText(warning).assertIsDisplayed()
+        compose.onNodeWithTag("quick-search-diagnostics-details").assertDoesNotExist()
+
+        selectAndCheckVehiclePicker(HAMAM_NAME)
+        compose.onNodeWithTag("quick-back").performClick()
+        fixture.results.set(null)
+        list.performScrollToNode(hasTestTag("quick-search-submit"))
+        compose.onNodeWithTag("quick-search-submit").performClick()
+        compose.waitUntil(8_000) { fixture.results.get() != null }
+        compose.waitForIdle()
+
+        assertEquals(emptyList<SelectedOsmPlace>(), fixture.results.get())
+        assertEquals(DirectionsSearchResult.EMPTY, fixture.diagnostic.get()?.result)
+        assertEquals(listOf(query, query), fixture.primary.map { it.url.queryParameter("q") })
+        assertEquals(2, fixture.overpassQueries.size)
+        assertEquals(2, fixture.locationReads.get())
+        list.performScrollToNode(hasText(empty))
+        compose.onNodeWithText(empty).assertIsDisplayed()
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        compose.onNodeWithTag("quick-search-diagnostics-details").assertDoesNotExist()
+    }
+
     private fun submit(
         query: String,
         location: QuickSearchLocationResult,
@@ -207,7 +249,12 @@ class PlaceNameSubstringAcceptanceTest {
         compose.onNodeWithText(name).assertIsDisplayed()
     }
 
-    private class SearchFixture(first: String = "[]", overpass: String) {
+    private class SearchFixture(
+        first: String = "[]",
+        overpass: String,
+        primaryReply: (Int) -> String = { first },
+        nearbyReply: (Int) -> String = { overpass },
+    ) {
         val primary = CopyOnWriteArrayList<Request>()
         val overpassQueries = CopyOnWriteArrayList<String>()
         val locationReads = AtomicInteger()
@@ -221,14 +268,14 @@ class PlaceNameSubstringAcceptanceTest {
             execute = { request ->
                 primary += request
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                    .code(200).message("synthetic").body(first.toResponseBody()).build()
+                    .code(200).message("synthetic").body(primaryReply(primary.size).toResponseBody()).build()
             },
         )
         private val nearby = PartialNameOverpassSearch(
             Mutex(), { "https://fixture.invalid/overpass" }, { null }, { _, _ -> },
         ) { ql, _ ->
             overpassQueries += ql
-            overpass
+            nearbyReply(overpassQueries.size)
         }
         private val pipeline = DirectionsPlaceSearch(nominatim, nearby)
 
