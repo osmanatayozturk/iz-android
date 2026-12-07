@@ -56,6 +56,24 @@ internal class NominatimSearch(
                 }.build() else endpointUrl
             val firstPage = page(searchUrl(service, normalized, directions = directions), directions, ::checkCurrent)
             val first = firstPage.places
+            val compound = if (directions) turkishCompoundQuery(normalized) else null
+            if (compound != null) {
+                val shortName = PartialNameMatcher(normalized)
+                val fullName = PartialNameMatcher(compound)
+                if (firstPage.rows.none { row -> row.names.any { shortName.matchesWholeTokens(it) || fullName.matchesWholeTokens(it) } }) {
+                    val extra = try {
+                        page(searchUrl(service, compound, directions = true), directions, ::checkCurrent)
+                            .rows.filter { it.place.osmRef != null && it.names.any(fullName::matchesWholeTokens) }.map { it.place }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    coroutineContext.ensureActive()
+                    checkCurrent()
+                    return@withLock (extra + first).distinctBy { it.osmRef ?: Triple(it.name, it.latitude, it.longitude) }
+                }
+            }
             if (directions && !firstPage.matches(normalized)) {
                 val fallback = if (viewbox != null && PartialNameMatcher(normalized).canSearchNearby) {
                     try {
@@ -100,8 +118,14 @@ internal class NominatimSearch(
             }
             .build()
 
-    private data class Page(val places: List<SelectedOsmPlace>, val names: List<String>) {
-        fun matches(query: String) = names.any(PartialNameMatcher(query)::matches)
+    private data class Row(val place: SelectedOsmPlace, val names: List<String>)
+
+    private data class Page(val rows: List<Row>) {
+        val places = rows.map { it.place }
+        fun matches(query: String): Boolean {
+            val matcher = PartialNameMatcher(query)
+            return rows.any { it.names.any(matcher::matches) || matcher.matches(it.place.displayName.orEmpty()) }
+        }
     }
 
     private fun parsePage(json: String): Page {
@@ -111,13 +135,13 @@ internal class NominatimSearch(
             val place = parseNominatimPlaces(JSONArray().put(item).toString()).firstOrNull() ?: return@mapNotNull null
             item to place
         }.take(10).toList()
-        val names = selected.flatMap { (item, _) ->
-            listOf(item.optString("name"), item.optString("display_name")) +
+        return Page(selected.map { (item, place) ->
+            val names = listOf(item.optString("name")) +
                 partialNameTags.flatMap { key ->
                     (item.optJSONObject("namedetails")?.opt(key) as? String)?.split(';').orEmpty()
                 }
-        }
-        return Page(selected.map { it.second }, names)
+            Row(place, names)
+        })
     }
 
     private suspend fun page(url: HttpUrl, directions: Boolean, checkCurrent: () -> Unit): Page {

@@ -15,10 +15,27 @@ import kotlin.coroutines.coroutineContext
 
 internal val partialNameTags = listOf("name", "name:tr", "short_name", "alt_name", "official_name")
 
+private val compoundHeads = mapOf("hamam" to "hamamı", "park" to "parkı", "müze" to "müzesi",
+    "okul" to "okulu", "köprü" to "köprüsü", "saray" to "sarayı", "kule" to "kulesi",
+    "bahçe" to "bahçesi", "çeşme" to "çeşmesi")
+
+internal fun turkishCompoundQuery(query: String): String? {
+    val prefix = query.substringBeforeLast(' ', "").trim()
+    if (prefix.length < 2 || prefix.none(Char::isLetter)) return null
+    val head = query.substringAfterLast(' ').lowercase(Locale.forLanguageTag("tr"))
+    val inflected = compoundHeads[head] ?: return null
+    return (query + inflected.removePrefix(head)).takeIf { it.length <= 200 }
+}
+
 /** Literal tokens only. Server filtering is a bounded superset; the phone checks every token again. */
 internal class PartialNameMatcher(query: String) {
     private val words = tokens(normalizeNominatimQuery(query))
     val canSearchNearby = query.count(Char::isLetterOrDigit) >= 3 && words.isNotEmpty()
+
+    fun matchesWholeTokens(name: String): Boolean {
+        val candidate = tokens(name)
+        return words.isNotEmpty() && candidate.windowed(words.size).any { it == words }
+    }
 
     fun matches(name: String): Boolean {
         val candidate = tokens(name)

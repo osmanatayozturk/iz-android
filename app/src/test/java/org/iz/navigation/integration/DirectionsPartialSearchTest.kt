@@ -52,12 +52,35 @@ class DirectionsPartialSearchTest {
 
     @Test fun emptyPrimaryFindsRequiredHamamWithTurkishDiacriticsAndNoAddress() = runTest {
         val f = fixture(secondary = saved("hamam-nearby"))
-        val place = f.search("Kecioren Hamam").single()
+        val place = f.search("Kecioren Hama").single()
         assertEquals(14170085798L, place.osmRef!!.id)
         assertEquals(OsmType.NODE, place.osmRef!!.type)
         assertEquals("Keçiören Hamamı", place.name)
         assertNull(place.displayName)
         assertEquals(2, f.requests.size)
+    }
+
+    @Test fun qualifiedShortNameUsesOneCompoundRequestAndKeepsOnlyVerifiedMatchesAheadOfFirstPage() = runTest {
+        for (location in listOf(null, origin)) {
+            for (weakFirst in listOf(false, true)) {
+                val f = fixture(if (weakFirst) primary("Keçiören Hamamlar", 7) else "[]")
+                val response = JSONArray()
+                    .put(JSONArray(primary("Başka Hamamı", 8)).getJSONObject(0))
+                    .put(JSONArray(primary("Keçiören Hamamı", 14170085798L)).getJSONObject(0))
+                    .put(JSONObject().put("name", "Keçiören Hamamı").put("lat", 39.9).put("lon", 32.8))
+                f.pagesByQuery["Keçiören Hamamı"] = response.toString()
+                val found = f.search("Keçiören Hamam", location)
+                val expected = if (weakFirst) listOf(14170085798L, 7L) else listOf(14170085798L)
+                assertEquals(expected, found.map { it.osmRef?.id })
+                assertEquals(OsmType.NODE, found.first().osmRef?.type)
+                assertEquals(listOf("Keçiören Hamam", "Keçiören Hamamı"), f.requests.map { it.url.queryParameter("q") })
+                assertTrue(f.requests.all { it.method == "GET" })
+                assertEquals(location != null, f.requests.first().url.queryParameter("viewbox") != null)
+                assertEquals(f.requests.first().url.queryParameter("viewbox"), f.requests.last().url.queryParameter("viewbox"))
+                assertEquals(found, f.search("Keçiören Hamam", location))
+                assertEquals(2, f.requests.size)
+            }
+        }
     }
 
     @Test fun suitablePrimaryRetainsContinuationWithoutOverpassOrThirdRequest() = runTest {
@@ -178,15 +201,15 @@ class DirectionsPartialSearchTest {
 
     @Test fun cacheSeparatesEndpointOriginalQueryRoundedBoxAndExpiresAfter24Hours() = runTest {
         val f = fixture(secondary = saved("hamam-nearby"))
-        val first = f.search("Kecioren Hamam")
-        assertEquals(first, f.search("Kecioren Hamam")); assertEquals(2, f.requests.size)
+        val first = f.search("Kecioren Hama")
+        assertEquals(first, f.search("Kecioren Hama")); assertEquals(2, f.requests.size)
         f.overpassEndpoint = "https://other.invalid/overpass"
-        assertEquals(first, f.search("Kecioren Hamam")); assertEquals(3, f.requests.size)
-        f.search("KECIOREN HAMAM"); assertEquals(5, f.requests.size)
-        f.search("Kecioren Hamam", origin.copy(latitude = 40.2)); assertEquals(7, f.requests.size)
+        assertEquals(first, f.search("Kecioren Hama")); assertEquals(3, f.requests.size)
+        f.search("KECIOREN HAMA"); assertEquals(5, f.requests.size)
+        f.search("Kecioren Hama", origin.copy(latitude = 40.2)); assertEquals(7, f.requests.size)
         assertTrue(f.overpassWrites.all { it.startsWith("directions-partial:v1:") })
         f.clock += 86_400_001
-        f.search("Kecioren Hamam"); assertEquals(9, f.requests.size)
+        f.search("Kecioren Hama"); assertEquals(9, f.requests.size)
     }
 
     @Test fun endpointChangeAfterResponseOrCacheReadCancelsBeforePublishOrCache() = runTest {
@@ -196,26 +219,26 @@ class DirectionsPartialSearchTest {
                 if (changePrimary) f.nominatimEndpoint = "https://changed.invalid/search"
                 else if (request.method == "POST") f.overpassEndpoint = "https://changed.invalid/overpass"
             }
-            try { f.search("Kecioren Hamam"); fail("Stale endpoint must cancel") } catch (_: CancellationException) { }
+            try { f.search("Kecioren Hama"); fail("Stale endpoint must cancel") } catch (_: CancellationException) { }
             assertTrue(f.overpassWrites.isEmpty()); assertEquals(if (changePrimary) 1 else 2, f.requests.size)
         }
-        val f = fixture(secondary = saved("hamam-nearby")); f.search("Kecioren Hamam")
+        val f = fixture(secondary = saved("hamam-nearby")); f.search("Kecioren Hama")
         val writes = f.writes.size
         f.afterOverpassCacheRead = { f.overpassEndpoint = "https://changed.invalid/overpass" }
-        try { f.search("Kecioren Hamam"); fail("Stale cache must cancel") } catch (_: CancellationException) { }
+        try { f.search("Kecioren Hama"); fail("Stale cache must cancel") } catch (_: CancellationException) { }
         assertEquals(2, f.requests.size); assertEquals(writes, f.writes.size)
     }
 
     @Test fun cancelledPrimarySecondaryOrCacheReadCannotPublishOrCache() = runTest {
         for (cancelAt in listOf("GET", "POST", "CACHE")) {
             val f = fixture(secondary = saved("hamam-nearby"))
-            if (cancelAt == "CACHE") f.search("Kecioren Hamam")
+            if (cancelAt == "CACHE") f.search("Kecioren Hama")
             val before = f.writes.size
             val job = Job(coroutineContext[Job])
             f.afterResponse = { if (it.method == cancelAt) job.cancel() }
             if (cancelAt == "CACHE") f.afterOverpassCacheRead = { job.cancel() }
             var published = false
-            try { withContext(job) { f.search("Kecioren Hamam"); published = true }; fail("Must cancel") }
+            try { withContext(job) { f.search("Kecioren Hama"); published = true }; fail("Must cancel") }
             catch (_: CancellationException) { } finally { job.cancel() }
             assertFalse(published)
             assertEquals(before + if (cancelAt == "POST") 1 else 0, f.writes.size)
@@ -287,6 +310,7 @@ class DirectionsPartialSearchTest {
         var primaryStatus = 200; var secondaryStatus = 200
         var secondaryFailure: IOException? = null
         var continuation = "[]"
+        val pagesByQuery = mutableMapOf<String, String>()
         var budget = OsmReadBudget()
         var locations = 0
         val requests = mutableListOf<Request>()
@@ -304,7 +328,11 @@ class DirectionsPartialSearchTest {
             requests += request
             val secondaryRequest = request.method == "POST"
             if (secondaryRequest) secondaryFailure?.let { throw it }
-            val body = if (secondaryRequest) secondary else if (request.url.queryParameter("exclude_place_ids") != null) continuation else primary
+            val body = when {
+                secondaryRequest -> secondary
+                request.url.queryParameter("exclude_place_ids") != null -> continuation
+                else -> pagesByQuery[request.url.queryParameter("q")] ?: primary
+            }
             val code = if (secondaryRequest) secondaryStatus else primaryStatus
             return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .header("Retry-After", "60").body(body.toResponseBody()).build().also { afterResponse?.invoke(request) }

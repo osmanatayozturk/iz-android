@@ -41,7 +41,7 @@ class PartialNameDirectionsUiTest {
     private val publicOrigin = WeatherCoordinate(39.93, 32.85)
 
     @Test fun hamamPartialServiceResultReachesCarSelection() = serviceResultToTransport(
-        "Kecioren Hamam", SelectedOsmPlace("Keçiören Hamamı", 40.0, 32.86, OsmRef(OsmType.NODE, 14170085798)),
+        "Kecioren Hama", SelectedOsmPlace("Keçiören Hamamı", 40.0, 32.86, OsmRef(OsmType.NODE, 14170085798)),
         "[]", """{"elements":[{"type":"node","id":14170085798,"lat":40.0,"lon":32.86,"tags":{"name":"Keçiören Hamamı"}}]}""",
         "Adres bilgisi yok",
     )
