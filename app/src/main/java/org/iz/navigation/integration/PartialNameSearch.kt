@@ -34,7 +34,13 @@ internal class PartialNameMatcher(query: String) {
 
     fun matchesWholeTokens(name: String): Boolean {
         val candidate = tokens(name)
-        return words.isNotEmpty() && candidate.windowed(words.size).any { it == words }
+        if (words.isEmpty() || candidate.size < words.size) return false
+        for (start in 0..(candidate.size - words.size)) {
+            var offset = 0
+            while (offset < words.size && candidate[start + offset] == words[offset]) offset++
+            if (offset == words.size) return true
+        }
+        return false
     }
 
     fun matches(name: String): Boolean {
