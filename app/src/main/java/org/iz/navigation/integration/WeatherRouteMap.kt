@@ -255,7 +255,10 @@ private fun ColumnScope.WeatherRouteMapContent(
     val selectOsmPlace by rememberUpdatedState(onOsmPlaceClick)
     val currentPlaceInformationIdentity by rememberUpdatedState(placeInformationIdentity)
     val discoveryScope = rememberCoroutineScope()
-    val places = remember(context.applicationContext) { OsmPlaces(context.applicationContext) }
+    val inspectionPlaces = LocalOsmMapPresentation.current?.inspectionPlaces
+    val places = remember(context.applicationContext, inspectionPlaces) {
+        inspectionPlaces ?: OsmPlaces(context.applicationContext)
+    }
     val placeServices = remember(context.applicationContext) { OsmServiceSettings(context.applicationContext) }
     val discoveryLifecycle = LocalLifecycleOwner.current.lifecycle
     val discovery = remember(discoveryScope, places, placeInformationIdentity, onMapPointTap != null) {

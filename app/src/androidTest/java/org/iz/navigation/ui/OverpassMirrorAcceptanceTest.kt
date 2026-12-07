@@ -91,12 +91,12 @@ class OverpassMirrorAcceptanceTest {
         assertEquals(504, calls.mirrorHttp)
         assertFalse(calls.mirrorNetworkResponse)
         assertTrue(state.visibleCandidates.isEmpty())
-        assertEquals("Private.coffee", state.diagnostic?.server)
+        assertEquals("Dresel", state.diagnostic?.server)
         val status = discoveredNode(hasTestTag("place-info-discovery-status")).assertIsDisplayed()
         status.assertTextContains("HTTP 504", substring = true)
         status.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         discoveredNode(hasTestTag("nearby-diagnostics-toggle")).assertIsEnabled().performClick()
-        discoveredNode(hasText("Sunucu: Private.coffee")).assertIsDisplayed()
+        discoveredNode(hasText("Sunucu: Dresel")).assertIsDisplayed()
         compose.onAllNodesWithText("Yakında bir OSM yeri veya bina bulunamadı.", substring = true).assertCountEquals(0)
         compose.onNodeWithTag("place-information-card").assertDoesNotExist()
     }
@@ -274,7 +274,7 @@ class OverpassMirrorAcceptanceTest {
     private companion object {
         const val qaPackage = "org.iz.navigation.qaosmyon20261127"
         const val primaryHost = "overpass-api.de"
-        const val mirrorHost = "overpass.private.coffee"
+        const val mirrorHost = "ovp.dresel.systems"
         const val publicName = "Keçiören Hamamı"
         // Public node from https://api.openstreetmap.org/api/0.6/node/14170085798.json.
         const val publicLatitude = 39.9899295

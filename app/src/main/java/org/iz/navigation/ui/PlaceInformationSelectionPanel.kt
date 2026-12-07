@@ -37,8 +37,8 @@ internal fun PlaceInformationDiscoveryContent(owner: PlaceInformationDiscoveryOw
     onPanelHeight: (Int) -> Unit = {}, compactLayout: Boolean = false) {
     val state = owner.state
     PlaceInformationSelectionPanel(state, { owner.choose(it, state.generation) }, { owner.openInformation(state.generation, state.selectedRef) },
-        { owner.close() }, { if (owner.state.generation == state.generation) owner.retry() },
-        owner::showAll, modifier, onPanelHeight, owner::retryOutline, compactLayout,
+        { owner.close() }, { owner.retry(state.generation) },
+        owner::showAll, modifier, onPanelHeight, { owner.retryOutline(state.generation, state.selectedRef) }, compactLayout,
         onSearchNominatim = { owner.searchNominatim(state.generation) })
 }
 
@@ -137,6 +137,9 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                                             nearbyCacheTime.format(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
                                         }
                                         Text("Önbelleğe alınma · $cachedAt", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (candidate.cachedAtMillis == null && candidate.readServer == "Dresel") {
+                                        Text("Kaynak: Dresel", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }

@@ -5,12 +5,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
@@ -23,10 +23,10 @@ import org.iz.navigation.integration.NearbyCode
 import org.iz.navigation.integration.NearbyStage
 import org.iz.navigation.integration.NearbyDiagnostic
 import org.iz.navigation.integration.NearbyFailure
-import org.iz.navigation.integration.NearbyFailureException
 import org.iz.navigation.integration.NearbyProbe
 import org.iz.navigation.integration.diagnostic
 
+private const val MAP_READ_TIMEOUT_MILLIS = 20_000L
 
 internal data class PlaceInformationDiscoveryState(val open: Boolean = false, val busy: Boolean = false,
     val candidates: List<MapPlaceCandidate> = emptyList(), val selectedRef: OsmRef? = null,
@@ -52,14 +52,29 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         private set
     private var generation = 0L
     private var job: Job? = null
+    private var deadline: Job? = null
     private var lastTap: Triple<Double, Double, Double>? = null
     private var selectionGeneration = 0L
     private var outlineJob: Job? = null
     private var outlineDeadline: Job? = null
     private fun cancelOutline() {
         selectionGeneration++
-        outlineJob?.cancel(); outlineJob = null
         outlineDeadline?.cancel(); outlineDeadline = null
+        val previous = outlineJob
+        outlineJob = null
+        cancelRead(previous)
+    }
+
+    // A transport's cancellation handler can block while it closes a socket.
+    private fun cancelRead(read: Job?) {
+        if (read?.isActive == true) scope.launch(Dispatchers.IO) { read.cancel() }
+    }
+
+    private fun cancelDiscovery() {
+        deadline?.cancel(); deadline = null
+        val previous = job
+        job = null
+        cancelRead(previous)
     }
 
     fun tap(latitude: Double, longitude: Double, zoom: Double) {
@@ -76,9 +91,9 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
     private fun discover(latitude: Double, longitude: Double, zoom: Double,
         read: suspend (Double, Double) -> List<MapPlaceCandidate>, alternative: Boolean) {
         if (!scope.isActive || !stillCurrent() || !validCoordinate(latitude, longitude)) return
-        job?.cancel()
-        cancelOutline()
         val token = ++generation
+        cancelDiscovery()
+        cancelOutline()
         val expected = identity()
         lastTap = Triple(latitude, longitude, zoom)
         if (zoom < 16) {
@@ -87,12 +102,44 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         }
         state = PlaceInformationDiscoveryState(open = true, busy = true, generation = token, identity = expected)
         val started = nowMillis()
+        fun fail(cause: NearbyFailure) {
+            val diagnostic = cause.diagnostic(nowMillis() - started)
+            state = state.copy(busy = false, generation = generation, retryable = true, diagnostic = diagnostic,
+                canSearchNominatim = !alternative && informationAt != null && cause.allowsNominatimLookup(),
+                message = when (diagnostic.code) {
+                    NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
+                    NearbyCode.ND_HTTP_REJECTED -> if ((diagnostic.httpStatus ?: 0) in 500..599)
+                        "Harita servisi sorguyu tamamlayamadı (HTTP ${diagnostic.httpStatus}). Biraz sonra aynı noktada yeniden dene."
+                    else "Harita servisi yer sorgusunu kabul etmedi."
+                    NearbyCode.ND_SERVICE_WAIT -> "Harita servisi yeni bir sorgudan önce beklemeni istiyor."
+                    NearbyCode.ND_LOCAL_LIMIT -> "Harita sorgularının kullanım sınırına ulaşıldı."
+                    NearbyCode.ND_INVALID_RESPONSE, NearbyCode.ND_MISSING_RESPONSE -> "Harita servisinin yanıtı okunamadı."
+                    else -> "Yakındaki yerler alınamadı. Nedeni için teknik ayrıntıya bakabilirsin."
+                })
+        }
+        fun expire() {
+            if (token != generation) return
+            val active = accepts(token, expected)
+            generation++
+            if (active) fail(NearbyFailure(NearbyCode.ND_DISCOVERY_TIMEOUT, NearbyStage.DISCOVERY))
+            else state = PlaceInformationDiscoveryState(generation = generation)
+            cancelDiscovery()
+        }
+        // This deadline does not wait for the read or its cancellation to finish.
+        deadline = scope.launch {
+            delay(MAP_READ_TIMEOUT_MILLIS)
+            expire()
+        }
         job = scope.launch {
             try {
-                val found = withTimeoutOrNull(20_000) { read(latitude, longitude) } ?: throw NearbyFailureException(
-                    NearbyFailure(NearbyCode.ND_DISCOVERY_TIMEOUT, NearbyStage.DISCOVERY))
+                if (!accepts(token, expected)) return@launch
+                val found = read(latitude, longitude)
                 ensureActive()
                 if (!accepts(token, expected)) return@launch
+                if (nowMillis() - started >= MAP_READ_TIMEOUT_MILLIS) {
+                    expire()
+                    return@launch
+                }
                 val result = rankMapCandidates(found, latitude, longitude)
                 val single = result.candidates.singleOrNull()?.takeUnless { alternative || it.requiresConfirmation }
                 state = PlaceInformationDiscoveryState(open = single == null, candidates = result.candidates,
@@ -108,23 +155,15 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (accepts(token, expected)) {
-                    val cause = NearbyProbe().failure(failure)
-                    val diagnostic = cause.diagnostic(nowMillis() - started)
-                    state = state.copy(busy = false, retryable = true, diagnostic = diagnostic,
-                        canSearchNominatim = !alternative && informationAt != null && cause.allowsNominatimLookup(),
-                        message = when (diagnostic.code) {
-                            NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
-                            NearbyCode.ND_HTTP_REJECTED -> if ((diagnostic.httpStatus ?: 0) in 500..599)
-                                "Harita servisi sorguyu tamamlayamadı (HTTP ${diagnostic.httpStatus}). Biraz sonra aynı noktada yeniden dene."
-                            else "Harita servisi yer sorgusunu kabul etmedi."
-                            NearbyCode.ND_SERVICE_WAIT -> "Harita servisi yeni bir sorgudan önce beklemeni istiyor."
-                            NearbyCode.ND_LOCAL_LIMIT -> "Harita sorgularının kullanım sınırına ulaşıldı."
-                            NearbyCode.ND_INVALID_RESPONSE, NearbyCode.ND_MISSING_RESPONSE -> "Harita servisinin yanıtı okunamadı."
-                            else -> "Yakındaki yerler alınamadı. Nedeni için teknik ayrıntıya bakabilirsin."
-                        })
+                    if (nowMillis() - started >= MAP_READ_TIMEOUT_MILLIS) expire()
+                    else fail(NearbyProbe().failure(failure))
                 }
             } finally {
-                if (generation == token) { state = state.copy(busy = false); job = null }
+                if (generation == token) {
+                    deadline?.cancel(); deadline = null
+                    job = null
+                    state = state.copy(busy = false)
+                }
             }
         }
     }
@@ -168,28 +207,37 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         val selection = selectionGeneration
         fun current() = accepts(request, expected) && selection == selectionGeneration && state.selectedRef == place.osmRef
         state = state.copy(outlineBusy = true)
-        // A sibling deadline updates UI at20s even if a blocking transport ignores cancellation.
-        // The old request loses its generation before cancellation; it cannot publish a late shape.
+        val started = nowMillis()
+        fun expire() {
+            if (selection != selectionGeneration) return
+            state = if (current()) state.copy(outlineBusy = false, outlineRetryable = true,
+                outlineMessage = "Sınır 20 saniyede alınamadı. Konum noktası ve yer bilgileri kullanılabilir.")
+            else state.copy(outlineBusy = false)
+            cancelOutline()
+        }
         outlineDeadline = scope.launch {
-            delay(20_000)
-            if (current()) {
-                selectionGeneration++
-                outlineJob?.cancel(); outlineJob = null
-                state = state.copy(outlineBusy = false, outlineRetryable = true,
-                    outlineMessage = "Sınır 20 saniyede alınamadı. Konum noktası ve yer bilgileri kullanılabilir.")
-            }
+            delay(MAP_READ_TIMEOUT_MILLIS)
+            expire()
         }
         outlineJob = scope.launch {
             try {
+                if (!current()) return@launch
                 val result = read(candidate)
                 ensureActive()
                 if (!current()) return@launch
+                if (nowMillis() - started >= MAP_READ_TIMEOUT_MILLIS) {
+                    expire()
+                    return@launch
+                }
                 state = state.copy(candidates = state.candidates.map { if (it.place.osmRef == place.osmRef) it.copy(outline = result.outline) else it },
                     outlineMessage = result.message, outlineRetryable = result.outline == null)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
-                if (current()) state = state.copy(outlineRetryable = true,
-                    outlineMessage = "Sınır alınamadı. Konum noktası ve yer bilgileri kullanılabilir; istersen yeniden dene.")
+                if (current()) {
+                    if (nowMillis() - started >= MAP_READ_TIMEOUT_MILLIS) expire()
+                    else state = state.copy(outlineRetryable = true,
+                        outlineMessage = "Sınır alınamadı. Konum noktası ve yer bilgileri kullanılabilir; istersen yeniden dene.")
+                }
             } finally {
                 if (selection == selectionGeneration) {
                     outlineDeadline?.cancel(); outlineDeadline = null; outlineJob = null
@@ -198,8 +246,8 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
             }
         }
     }
-    fun retryOutline() {
-        if (!state.outlineBusy && state.outlineRetryable && accepts(state.generation, state.identity))
+    fun retryOutline(token: Long = state.generation, selected: OsmRef? = state.selectedRef) {
+        if (!state.outlineBusy && state.outlineRetryable && selected == state.selectedRef && accepts(token, state.identity))
             state.selectedCandidate?.let { selectCandidate(it.place, force = true) }
     }
     fun showAll() { if (accepts(state.generation, state.identity)) state = state.copy(hitRefs = emptySet(), message = null) }
@@ -208,11 +256,15 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         if (!accepts(state.generation, state.identity)) { close(); return }
         state.selectedCandidate?.let { onSelect(it.place) } // Retain list, scroll and selection beneath information.
     }
-    fun retry() { if (!state.busy && state.retryable) lastTap?.let { tap(it.first, it.second, it.third) } }
+    fun retry(token: Long = state.generation) {
+        if (!state.busy && state.retryable && accepts(token, state.identity))
+            lastTap?.let { tap(it.first, it.second, it.third) }
+    }
     fun close() {
         generation++
         cancelOutline()
-        job?.cancel(); job = null
+        cancelDiscovery()
+        lastTap = null
         state = PlaceInformationDiscoveryState(generation = generation)
     }
 }
@@ -220,7 +272,7 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
 private fun NearbyFailure.allowsNominatimLookup(): Boolean = when {
     httpStatus == 429 || code in setOf(NearbyCode.ND_LOCAL_LIMIT, NearbyCode.ND_LOCAL_STATE, NearbyCode.ND_SERVICE_WAIT) -> false
     httpStatus in setOf(502, 504) || code in setOf(NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT) -> true
-    server == "Private.coffee" && httpStatus == null && stage == NearbyStage.NETWORK ->
+    server == "Dresel" && httpStatus == null && stage == NearbyStage.NETWORK ->
         code in setOf(NearbyCode.ND_CONNECTION, NearbyCode.ND_DNS, NearbyCode.ND_TLS)
     else -> false
 }

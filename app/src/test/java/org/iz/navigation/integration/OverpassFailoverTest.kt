@@ -38,7 +38,7 @@ class OverpassFailoverTest {
             assertEquals(EMPTY.toByteArray().size.toLong(), f.budget.bytes)
             assertTrue(f.budget.primaryUntil > f.now)
             assertEquals(200, probe.httpStatus)
-            assertEquals("Private.coffee", probe.server)
+            assertEquals("Dresel", probe.server)
         }
     }
 
@@ -160,7 +160,7 @@ class OverpassFailoverTest {
         val error = assertFailsWith<SocketTimeoutException> { f.reader.query(QUERY, PRIMARY, probe) }
         assertEquals(listOf(PRIMARY, MIRROR), f.urls)
         assertTrue(f.attemptMillis.last() in 1 until f.attemptMillis.first())
-        assertEquals("Private.coffee", probe.server)
+        assertEquals("Dresel", probe.server)
         assertEquals(NearbyCode.ND_NETWORK_TIMEOUT, probe.failure(error).code)
         assertNull(probe.failure(error).httpStatus)
     }
@@ -231,9 +231,9 @@ class OverpassFailoverTest {
         }
 
         const val PRIMARY = "https://overpass-api.de/api/interpreter"
-        const val MIRROR = "https://overpass.private.coffee/api/interpreter"
+        const val MIRROR = "https://ovp.dresel.systems/api/interpreter"
         const val EMPTY = """{"elements":[]}"""
-        const val QUERY = "[out:json][timeout:12];node(1);out;"
+        val QUERY = osmEditorNearbyQuery(39.93, 32.85, setOf("amenity"))
         fun response(request: Request, status: Int, body: String = "") = Response.Builder()
             .request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
             .body(body.toResponseBody()).build()

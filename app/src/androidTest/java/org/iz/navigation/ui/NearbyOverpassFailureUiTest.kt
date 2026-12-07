@@ -46,7 +46,7 @@ class NearbyOverpassFailureUiTest {
                     requests += latitude to longitude
                     if (requests.size == 1) {
                         val probe = NearbyProbe().apply {
-                            server = "Private.coffee"
+                            server = "Dresel"
                             stage = NearbyStage.HTTP
                             httpStatus = 502
                             fail(NearbyCode.ND_HTTP_REJECTED)
@@ -72,7 +72,7 @@ class NearbyOverpassFailureUiTest {
         val details = hasTestTag("nearby-diagnostics-toggle")
         scrollTo(details)
         compose.onNode(details).performClick()
-        listOf("Aşama: HTTP yanıtı", "Sunucu: Private.coffee", "Hata kodu: ND_HTTP_REJECTED", "HTTP durumu: 502").forEach {
+        listOf("Aşama: HTTP yanıtı", "Sunucu: Dresel", "Hata kodu: ND_HTTP_REJECTED", "HTTP durumu: 502").forEach {
             scrollTo(hasText(it))
             compose.onNodeWithText(it).assertIsDisplayed()
         }
@@ -92,5 +92,25 @@ class NearbyOverpassFailureUiTest {
     private fun scrollTo(target: SemanticsMatcher) {
         compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("place-info-discovery")))
             .performScrollToNode(target)
+    }
+
+    @Test fun onlyLiveDresdenRowAnnouncesItsSource() {
+        val place = SelectedOsmPlace("Sentetik yer", 1.0, 2.0, OsmRef(OsmType.NODE, 900_501))
+        val live = MapPlaceCandidate(place, "Kafe", readServer = "Dresel")
+        val cached = live.copy(place = place.copy(osmRef = OsmRef(OsmType.NODE, 900_502)),
+            cachedAtMillis = 1_800_000_000_000)
+        val primary = live.copy(place = place.copy(osmRef = OsmRef(OsmType.NODE, 900_503)), readServer = "Overpass")
+        compose.setContent { IzTheme {
+            PlaceInformationSelectionPanel(
+                PlaceInformationDiscoveryState(open = true, candidates = listOf(live, cached, primary)),
+                onChoose = {}, onInformation = {}, onClose = {}, onRetry = {}, onShowAll = {},
+            )
+        } }
+        val source = hasText("Kaynak: Dresel")
+        listOf(live, cached, primary).forEachIndexed { index, candidate ->
+            val row = hasTestTag("place-info-discovery-choice-$index")
+            scrollTo(row)
+            compose.onNode(row).assert(if (candidate == live) source else !source)
+        }
     }
 }

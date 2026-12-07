@@ -7,6 +7,9 @@ import org.maplibre.android.maps.MapLibreMap
 internal class OsmMapPresentation(
     val style: (String) -> String,
     val onReady: (MapLibreMap) -> Unit,
-)
+    val inspectionPlaces: OsmPlaces?,
+) {
+    constructor(style: (String) -> String, onReady: (MapLibreMap) -> Unit) : this(style, onReady, null)
+}
 
 internal val LocalOsmMapPresentation = staticCompositionLocalOf<OsmMapPresentation?> { null }

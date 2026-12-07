@@ -30,11 +30,12 @@ internal class OverpassRead(
         val attempts = minOf(maxAttempts.coerceIn(0, 2), allowance?.remaining ?: 2)
         val deadline = monotonicMillis() + TOTAL_MILLIS
         val primary = endpoint == PRIMARY
-        val allowMirror = primary && mirrorEnabled()
+        val mirrorSetting = primary && mirrorEnabled()
+        val allowMirror = mirrorSetting && DresdenOverpassCoverage.supports(query)
 
         fun checkCurrent() {
             context.ensureActive()
-            if (!isCurrent(endpoint) || primary && allowMirror != mirrorEnabled())
+            if (!isCurrent(endpoint) || primary && mirrorSetting != mirrorEnabled())
                 throw CancellationException("Harita servisi değişti; eski sorgu iptal edildi.")
         }
 
@@ -48,7 +49,7 @@ internal class OverpassRead(
             val observed = NearbyProbe().apply {
                 stage = NearbyStage.LIMITS
                 server = when {
-                    forceMirror -> "Private.coffee"
+                    forceMirror -> "Dresel"
                     primary -> "Overpass"
                     else -> "Özel Overpass"
                 }
@@ -66,11 +67,13 @@ internal class OverpassRead(
                 }
                 val mirror = forceMirror || primaryCooling
                 val target = if (mirror) MIRROR else endpoint
-                if (mirror) observed.server = "Private.coffee"
+                if (mirror) observed.server = "Dresel"
+                val mayRetry = allowMirror && !mirror && attempts == 2
+                val budgetHasTwoRequests = budget.currentQueries(started) < 89
                 observed.stage = NearbyStage.PREPARATION
-                val request = Request.Builder().url(target).header("User-Agent", osmUserAgent)
+                val requestBuilder = Request.Builder().url(target).header("User-Agent", osmUserAgent)
                     .header("Accept", "application/json").header("Accept-Language", "tr")
-                    .post(FormBody.Builder().add("data", query).build()).build()
+                    .post(FormBody.Builder().add("data", query).build())
                 remainingMillis()
 
                 val maxResponseBytes = minOf(512_000, 9_000_000 - budget.currentBytes(started))
@@ -81,6 +84,10 @@ internal class OverpassRead(
                     checkCurrent()
                     observed.stage = NearbyStage.NETWORK
                     val remaining = remainingMillis()
+                    val splitHeaders = mayRetry && budgetHasTwoRequests && executeWithin != null &&
+                        remaining > HEADER_MILLIS
+                    if (splitHeaders) requestBuilder.tag(OverpassHeaderWindow::class.java, OverpassHeaderWindow(HEADER_MILLIS))
+                    val request = requestBuilder.build()
                     allowance?.reserve()
                     val consume: (Response) -> String = { response ->
                         checkCurrent()
@@ -97,7 +104,7 @@ internal class OverpassRead(
                             if (primary && !mirror && response.code == 502) {
                                 val waitUntil = primaryRetryDeadline(now(), response.header("Retry-After"))
                                 budget = budget.copy(primaryUntil = maxOf(budget.primaryUntil, waitUntil))
-                                if (allowMirror && attempts == 2) throw RetryAtMirror()
+                                if (mayRetry) throw RetryAtMirror()
                             }
                             throw OsmServiceException("Harita verisi alınamadı (${response.code}).")
                         }
@@ -109,7 +116,14 @@ internal class OverpassRead(
                             remainingMillis()
                         }
                     }
-                    val body = executeWithin?.invoke(request, remaining, consume) ?: execute(request).use(consume)
+                    val body = try {
+                        executeWithin?.invoke(request, remaining, consume) ?: execute(request).use(consume)
+                    } catch (failure: OverpassHeadersTimedOut) {
+                        checkCurrent()
+                        remainingMillis()
+                        if (splitHeaders && observed.httpStatus == null) throw RetryAtMirror()
+                        throw failure
+                    }
                     checkCurrent()
                     remainingMillis()
                     body
@@ -190,8 +204,9 @@ internal class OverpassRead(
 
     private companion object {
         const val PRIMARY = "https://overpass-api.de/api/interpreter"
-        const val MIRROR = "https://overpass.private.coffee/api/interpreter"
+        const val MIRROR = "https://ovp.dresel.systems/api/interpreter"
         const val TOTAL_MILLIS = 20_000L
+        const val HEADER_MILLIS = 7_000L
         const val PRIMARY_WAIT_MILLIS = 60_000L
     }
 }

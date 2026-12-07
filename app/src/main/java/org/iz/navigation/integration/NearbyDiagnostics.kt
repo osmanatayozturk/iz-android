@@ -19,7 +19,7 @@ internal enum class NearbyCode {
 internal enum class NearbyStage { PREPARATION, LIMITS, NETWORK, HTTP, RESPONSE, PARSER, CATALOGUE, DISCOVERY }
 internal enum class NearbyLimit { QUERY_COUNT, DAILY_BYTES, SERVICE_WAIT, RESPONSE_BYTES, OBJECT_COUNT }
 
-private val nearbyServers = setOf("Overpass", "Private.coffee", "Özel Overpass")
+private val nearbyServers = setOf("Overpass", "Dresel", "Özel Overpass")
 
 internal fun safeNearbyServerLabel(value: String?): String? = value?.takeIf { it in nearbyServers }
 

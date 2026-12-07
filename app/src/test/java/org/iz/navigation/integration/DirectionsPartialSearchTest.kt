@@ -43,7 +43,7 @@ class DirectionsPartialSearchTest {
         fixture.clock += 61_000
         fixture.requests.clear()
         assertEquals(listOf(771L), fixture.search("Merkez Meyd").map { it.osmRef?.id })
-        assertEquals(listOf("overpass-api.de", "overpass.private.coffee"), fixture.requests.map { it.url.host })
+        assertEquals(listOf("overpass-api.de", "ovp.dresel.systems"), fixture.requests.map { it.url.host })
     }
 
     @Test fun weakMultiwordNameUsesOnlyPhotonAfterNominatim() = runTest {
@@ -648,7 +648,7 @@ class DirectionsPartialSearchTest {
             val body = if (secondaryRequest) overpassRows?.let { overpassResponse(request, it) } ?: secondary
                 else if (boundedRequest) bounded
                 else if (request.url.queryParameter("exclude_place_ids") != null) continuation else primary
-            val code = if (request.url.host == "overpass.private.coffee") 200
+            val code = if (request.url.host == "ovp.dresel.systems") 200
                 else if (secondaryRequest) secondaryStatus else if (boundedRequest) boundedStatus else primaryStatus
             return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .header("Retry-After", "60").body(body.toResponseBody()).build().also { afterResponse?.invoke(request) }

@@ -8,10 +8,6 @@ import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.data.Transport
 import org.iz.navigation.osmcatalog.OsmPresetCatalog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import org.iz.navigation.weather.PlannedRoute
@@ -22,7 +18,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Call
-import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,28 +49,13 @@ class OsmPlaces internal constructor(context: Context, private val overpassCalls
         readBudget = { OsmReadBudget.fromJson(preferences.getString("overpass_budget", null)) },
         writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
         execute = { client.newCall(it).execute() },
-        executeWithin = ::executeOverpass,
+        executeWithin = OverpassTransport(overpassCalls)::execute,
         mirrorEnabled = { BuildConfig.OVERPASS_MIRROR_QA && app.packageName == "org.iz.navigation.qaosmyon20261127" },
         isCurrent = { settings.read().overpass == it },
     )
 
     private val outlineReader = MapPlaceOutlineReader(overpassLock, { settings.read().overpass }, ::cachedJson,
         ::storeCache, { query, endpoint -> overpassRead.query(query, endpoint) }, { editorCatalog })
-
-    private suspend fun executeOverpass(request: Request, remainingMillis: Long, read: (Response) -> String): String =
-        coroutineScope {
-            val call = overpassCalls.newCall(request)
-            call.timeout().timeout(remainingMillis, TimeUnit.MILLISECONDS)
-            val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                try { awaitCancellation() } finally { call.cancel() }
-            }
-            try {
-                ensureActive()
-                call.execute().use(read)
-            } finally {
-                cancellation.cancel()
-            }
-        }
 
     internal suspend fun selectedOutline(ref: OsmRef): MapOutlineReadResult = withContext(Dispatchers.IO) {
         outlineReader.read(ref)
@@ -190,7 +170,7 @@ class OsmPlaces internal constructor(context: Context, private val overpassCalls
                 coroutineContext.ensureActive()
                 if (settings.read().overpass != endpoint) throw kotlinx.coroutines.CancellationException("Harita servisi değişti.")
                 probe.stage = NearbyStage.PARSER
-                val result = parseOverpassMapCandidates(json, editorCatalog)
+                val result = parseOverpassMapCandidates(json, editorCatalog).map { it.copy(readServer = probe.server) }
                 coroutineContext.ensureActive()
                 if (settings.read().overpass != endpoint) throw kotlinx.coroutines.CancellationException("Harita servisi değişti.")
                 storeCache(key, json)

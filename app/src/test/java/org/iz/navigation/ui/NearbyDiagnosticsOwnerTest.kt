@@ -2,11 +2,17 @@ package org.iz.navigation.ui
 
 import java.net.UnknownHostException
 import java.net.ConnectException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -15,6 +21,7 @@ import org.iz.navigation.integration.NearbyFailure
 import org.iz.navigation.integration.NearbyFailureException
 import org.iz.navigation.integration.NearbyStage
 import org.iz.navigation.integration.MapPlaceCandidate
+import org.iz.navigation.integration.MapOutlineReadResult
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
@@ -22,14 +29,86 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NearbyDiagnosticsOwnerTest {
+    @Test fun discoveryDeadlineClearsBusyWhilePreviousReadStillHoldsTheTransport() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val place = SelectedOsmPlace("Late", 1.0, 2.0, OsmRef(OsmType.NODE, 1))
+        val opened = mutableListOf<SelectedOsmPlace>()
+        var calls = 0
+        var returned = false
+        val owner = PlaceInformationDiscoveryOwner(this, nearby = { _, _ ->
+            if (++calls == 1) withContext(NonCancellable) {
+                release.await()
+                returned = true
+                listOf(MapPlaceCandidate(place, "Kafe"))
+            } else emptyList()
+        }, onSelect = { opened += it }, identity = { "entry" }, nowMillis = { testScheduler.currentTime },
+            informationAt = { _, _ -> error("Nominatim requires an explicit tap") })
+        try {
+            owner.tap(1.0, 2.0, 17.0); runCurrent()
+            val oldToken = owner.state.generation
+            advanceTimeBy(19_999); runCurrent()
+            assertTrue(owner.state.busy)
+            advanceTimeBy(1); runCurrent()
+            assertFalse(owner.state.busy)
+            assertFalse(returned)
+            assertEquals(NearbyCode.ND_DISCOVERY_TIMEOUT, owner.state.diagnostic?.code)
+            assertTrue(owner.state.canSearchNominatim)
+            owner.retry(oldToken); runCurrent()
+            assertEquals(1, calls)
+            owner.retry(owner.state.generation); runCurrent()
+            assertEquals(2, calls)
+            val newer = owner.state
+            release.complete(Unit); runCurrent()
+            assertTrue(returned)
+            assertEquals(newer, owner.state)
+            assertTrue(opened.isEmpty())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun outlineDeadlineClearsBusyBeforeTransportCancellationReturns() = runTest {
+        val cancellationStarted = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val cancellationFinished = AtomicBoolean(false)
+        val building = SelectedOsmPlace("Bina", 1.0, 2.0, OsmRef(OsmType.WAY, 1))
+        var outlines = 0
+        val owner = PlaceInformationDiscoveryOwner(this, nearby = { _, _ ->
+            listOf(MapPlaceCandidate(building, "Bina", requiresConfirmation = true))
+        }, onSelect = {}, identity = { "entry" }, outline = {
+            if (++outlines == 1) suspendCancellableCoroutine { read ->
+                read.invokeOnCancellation {
+                    cancellationStarted.complete(Unit)
+                    try { release.await(5, TimeUnit.SECONDS) }
+                    finally { cancellationFinished.set(true) }
+                }
+            } else MapOutlineReadResult(null, "Yeni sınır yanıtı")
+        }, nowMillis = { testScheduler.currentTime })
+        try {
+            owner.tap(1.0, 2.0, 17.0); runCurrent()
+            owner.choose(building, owner.state.generation); runCurrent()
+            assertTrue(owner.state.outlineBusy)
+            advanceTimeBy(20_000); runCurrent()
+            assertFalse(owner.state.outlineBusy)
+            assertTrue(owner.state.outlineRetryable)
+            withContext(Dispatchers.Default) { withTimeout(5_000) { cancellationStarted.await() } }
+            assertFalse(cancellationFinished.get())
+            owner.retryOutline(); runCurrent()
+            assertEquals(2, outlines)
+            assertEquals("Yeni sınır yanıtı", owner.state.outlineMessage)
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun mirrorTransportFailureMakesNominatimAvailableOnlyOnExplicitTap() = runTest {
         val cases = listOf(
             NearbyFailure(NearbyCode.ND_CONNECTION, NearbyStage.NETWORK, server = "Overpass") to false,
-            NearbyFailure(NearbyCode.ND_SERVICE_WAIT, NearbyStage.HTTP, 429, server = "Private.coffee") to false,
-            NearbyFailure(NearbyCode.ND_LOCAL_LIMIT, NearbyStage.LIMITS, server = "Private.coffee") to false,
-            NearbyFailure(NearbyCode.ND_CONNECTION, NearbyStage.NETWORK, server = "Private.coffee") to true,
-            NearbyFailure(NearbyCode.ND_DNS, NearbyStage.NETWORK, server = "Private.coffee") to true,
-            NearbyFailure(NearbyCode.ND_TLS, NearbyStage.NETWORK, server = "Private.coffee") to true,
+            NearbyFailure(NearbyCode.ND_SERVICE_WAIT, NearbyStage.HTTP, 429, server = "Dresel") to false,
+            NearbyFailure(NearbyCode.ND_LOCAL_LIMIT, NearbyStage.LIMITS, server = "Dresel") to false,
+            NearbyFailure(NearbyCode.ND_CONNECTION, NearbyStage.NETWORK, server = "Dresel") to true,
+            NearbyFailure(NearbyCode.ND_DNS, NearbyStage.NETWORK, server = "Dresel") to true,
+            NearbyFailure(NearbyCode.ND_TLS, NearbyStage.NETWORK, server = "Dresel") to true,
         )
         var attempts = 0
         var reverseCalls = 0
