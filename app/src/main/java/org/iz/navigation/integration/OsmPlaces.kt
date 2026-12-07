@@ -93,7 +93,10 @@ class OsmPlaces(context: Context) {
         writeCache = { key, json -> storeCacheIn(cacheDirectory, key, json) },
         execute = { query, endpoint, probe -> performOverpass(query, endpoint, probe) },
     )
-    private val directionsSearch = DirectionsPlaceSearch(nominatimSearch, partialNameSearch)
+    private val directionsSearch = DirectionsPlaceSearch(nominatimSearch, partialNameSearch, photonSearch::search) {
+        val services = settings.read()
+        services.nominatim == publicEndpoints.nominatim && services.overpass == publicEndpoints.overpass
+    }
     private val surveySearch = OsmSurveySearch(
         mutex = overpassLock, endpoint = { settings.read().overpass },
         readCached = ::cachedSurveyJson,
@@ -261,6 +264,8 @@ class OsmPlaces(context: Context) {
     companion object {
         // Shared by every map and search screen in the process; no automatic retries or endpoint rotation.
         private val nominatimLock = Mutex()
+        private val publicEndpoints = OsmServiceEndpoints()
+        private val photonSearch by lazy { PhotonSearch() }
         private val overpassLock = Mutex()
         private val client = OkHttpClient.Builder().retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false)

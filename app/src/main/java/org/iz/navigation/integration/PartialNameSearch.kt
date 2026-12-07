@@ -153,10 +153,14 @@ internal class PartialNameOverpassSearch private constructor(
 
     suspend fun searchSubstring(search: SubstringPlaceSearch, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> {
         val scope = search.box?.value ?: search.area?.value ?: return emptyList()
-        val scopeType = if (search.box != null) "box" else "area"
+        val scopeType = when {
+            search.box != null -> "box"
+            search.parentArea != null -> "area:" + search.parentArea.value
+            else -> "area"
+        }
         return read("directions-substring:v1", "$scopeType:$scope:" + search.hasInitials + ":" + search.name.value, diagnostic,
             buildQuery = { search.overpassQuery() }) { json ->
-            parsePartialNamePage(json, search::matches, search.box, search.area)
+            parsePartialNamePage(json, search::matches, search.box, search.area, search.parentArea)
         }
     }
 
@@ -223,6 +227,7 @@ private fun parsePartialNamePage(
     matches: (String) -> Boolean,
     box: DirectionsViewbox? = null,
     area: SubstringNameMatcher? = null,
+    parentArea: SubstringNameMatcher? = null,
 ): PartialNamePage {
     if (json.toByteArray(Charsets.UTF_8).size > 512_000) throw NearbyResponseException(
         NearbyFailure(NearbyCode.ND_RESPONSE_LIMIT, NearbyStage.RESPONSE, limits = listOf(NearbyLimit.RESPONSE_BYTES)),
@@ -233,8 +238,16 @@ private fun parsePartialNamePage(
             "Harita sorgusu tamamlanamadı.")
     }
     val elements = root.getJSONArray("elements")
-    val scope = if (area != null && elements.length() != 0) readSubstringScope(elements.getJSONObject(0), area) else null
-    val first = if (scope != null) 1 else 0
+    val parent = if (parentArea != null && elements.length() != 0)
+        readSubstringScope(elements.getJSONObject(0), parentArea) else null
+    val scope = if (area != null && elements.length() != 0) {
+        val index = if (parent != null) 1 else 0
+        readSubstringScope(elements.getJSONObject(index), area)
+    } else null
+    if (parent != null && scope != null) require(parent.id != scope.id && scope.adminLevel > parent.adminLevel &&
+        parent.contains(scope.latitude.start, scope.longitude.start) &&
+        parent.contains(scope.latitude.endInclusive, scope.longitude.endInclusive))
+    val first = if (parent != null) 2 else if (scope != null) 1 else 0
     if (elements.length() - first > 50) throw NearbyResponseException(
         NearbyFailure(NearbyCode.ND_OBJECT_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.OBJECT_COUNT)),
         "Harita yanıtı aday sınırını aştı.")
@@ -245,7 +258,7 @@ private fun parsePartialNamePage(
             else -> throw IllegalArgumentException("Geçersiz harita nesnesi.")
         }
         val id = readPartialOsmId(item)
-        if (scope != null && type == OsmType.RELATION && id == scope.id) return@mapNotNull null
+        if (type == OsmType.RELATION && (id == scope?.id || id == parent?.id)) return@mapNotNull null
         val tags = item.getJSONObject("tags")
         require(tags.keys().asSequence().all { tags.get(it) is String })
         fun tag(key: String) = (tags.opt(key) as? String)?.takeIf { it.isNotBlank() }
@@ -277,7 +290,7 @@ private fun readPartialOsmId(item: JSONObject): Long {
     return requireNotNull(rawId.toString().toLongOrNull()).also { require(it > 0) }
 }
 
-private data class SubstringAreaScope(val id: Long, val latitude: ClosedFloatingPointRange<Double>,
+private data class SubstringAreaScope(val id: Long, val adminLevel: Int, val latitude: ClosedFloatingPointRange<Double>,
                                       val longitude: ClosedFloatingPointRange<Double>) {
     fun contains(lat: Double, lon: Double) = lat in latitude && lon in longitude
 }
@@ -286,7 +299,8 @@ private fun readSubstringScope(row: JSONObject, area: SubstringNameMatcher): Sub
     require(row.getString("type") == "relation")
     val id = readPartialOsmId(row)
     val tags = row.getJSONObject("tags")
-    require(tags.optString("boundary") == "administrative" && tags.optString("admin_level") in substringAdminLevels)
+    val adminLevel = tags.optString("admin_level")
+    require(tags.optString("boundary") == "administrative" && adminLevel in substringAdminLevels)
     require(partialNameTags.any { tag -> (tags.opt(tag) as? String)?.split(';')?.any(area::matchesExactly) == true })
     val bounds = row.getJSONObject("bounds")
     require(listOf("minlat", "minlon", "maxlat", "maxlon").all { bounds.opt(it) is Number })
@@ -295,5 +309,5 @@ private fun readSubstringScope(row: JSONObject, area: SubstringNameMatcher): Sub
     val west = bounds.getDouble("minlon")
     val east = bounds.getDouble("maxlon")
     require(validCoordinate(south, west) && validCoordinate(north, east) && south < north && west < east)
-    return SubstringAreaScope(id, south..north, west..east)
+    return SubstringAreaScope(id, adminLevel.toInt(), south..north, west..east)
 }

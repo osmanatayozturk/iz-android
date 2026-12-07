@@ -16,6 +16,8 @@ import kotlin.coroutines.coroutineContext
 internal class DirectionsPlaceSearch(
     private val nominatim: NominatimSearch,
     private val nearby: PartialNameOverpassSearch,
+    private val searchPhoton: (suspend (String, DirectionsSearchProbe.Read?) -> List<SelectedOsmPlace>)? = null,
+    private val allowPublicPhoton: () -> Boolean = { true },
 ) {
     suspend fun search(query: String, location: suspend () -> WeatherCoordinate?): List<SelectedOsmPlace> =
         search(query, null, location)
@@ -53,7 +55,13 @@ internal class DirectionsPlaceSearch(
         probe?.hasLocation = origin != null
         probe?.hasViewbox = box != null
         return withContext(Dispatchers.IO) {
-            val places = nominatim.searchForDirections(normalized, box, probe, substring, searchSubstring = {
+            val photonLookup: (suspend () -> List<SelectedOsmPlace>)? = searchPhoton?.takeIf { allowPublicPhoton() }?.let { lookup ->
+                {
+                    if (!allowPublicPhoton()) throw CancellationException("Arama servisi değişti.")
+                    lookup(normalized, probe?.start(DirectionsSearchService.PHOTON))
+                }
+            }
+            val places = nominatim.searchForDirections(normalized, box, probe, substring, searchPhoton = photonLookup, searchSubstring = {
                 if (substring == null || substring.box == null && substring.area == null) emptyList()
                 else nearby.searchSubstring(substring, probe?.start(DirectionsSearchService.OVERPASS))
             }) {

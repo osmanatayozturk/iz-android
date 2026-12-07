@@ -390,7 +390,7 @@ private fun QuickDestinationPicker(state: OsmSearchUiState, places: List<Place>,
         }
         if (generalSearch != null && state.results.isNotEmpty()) item { GeneralPlaceSearchHeading() }
         items(state.results) { CommonPlaceResult(it, chooseResult) }
-        item { Text("Arama Nominatim üzerinden yapılır. Sonuçlar © OpenStreetMap katkıcıları.", style = MaterialTheme.typography.bodySmall) }
+        item { Text(PLACE_SEARCH_ATTRIBUTION, style = MaterialTheme.typography.bodySmall) }
         item { Text("Kayıtlı yerler", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
     val located = places.filter { place ->
         place.latitude?.let { it in -90.0..90.0 } == true && place.longitude?.let { it in -180.0..180.0 } == true

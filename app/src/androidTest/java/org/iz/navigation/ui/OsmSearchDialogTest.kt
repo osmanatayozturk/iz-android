@@ -335,7 +335,7 @@ class OsmSearchDialogTest {
 
     private fun assertFullAttribution() {
         val attribution = compose.onNodeWithTag("osm-search-attribution")
-        assertFullText(attribution, "Arama Nominatim üzerinden yapılır. Sonuçlar © OpenStreetMap katkıcıları.")
+        assertFullText(attribution, "Nominatim, Photon ve Overpass yer aramasında kullanılır. Sonuçlar © OpenStreetMap katkıcıları.")
     }
 
     private fun assertFullText(target: SemanticsNodeInteraction, expected: String, requireWrapping: Boolean = false) {

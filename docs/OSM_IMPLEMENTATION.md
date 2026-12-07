@@ -4,6 +4,8 @@
 
 ## Servisler
 
+**Nereye?** ekranında kullanıcı **Ara** düğmesine dokunduğunda ilk istek, kullanıcının yazdığı metinle Nominatim’e gider. Çok sözcüklü bir yer adında ilk sayfada uygun ad yoksa ikinci istek Photon’a ayrılabilir. Photon’a yalnızca yazılan metin gönderilir. Cihazın konumu, harita kutusu ve oturum bilgileri gönderilmez. Özel Nominatim veya Overpass adresi seçilmişse arama yapılandırılmış servislerde kalır. Sonuçlar gerçek OSM nesne türü ve kimliğiyle birleştirilir. Aynı gönderim için üçüncü bir servis çağrısı yapılmaz. Haritada **Nominatim ile ara** düğmesi ayrı bir işlemdir. [Photon arama API’si](https://github.com/komoot/photon/blob/master/docs/api-v1.md)
+
 - MapLibre, çevrimiçi raster haritayı görünür OpenStreetMap kaynak gösterimiyle çizer. Çevrimdışı bölge indirme veya toplu karo ön yükleme yapılmaz.
 - Nominatim yalnız kullanıcı açıkça arama başlattığında sorgulanır. İlk sayfada 1–9 geçerli sonuç ve en az bir OSM referansı varsa, mevcut referanslar `exclude_place_ids` ile dışlanarak en fazla bir devam isteği yapılır. İlk sayfa boşsa, tam 10 sonuç içeriyorsa veya referans yoksa devam edilmez. Her sayfa en fazla 10, birleşik liste en fazla 20 sonuçla sınırlıdır. Bu sınır, tüm eşleşmelerin dönmesini garanti etmez.
 - Yapılandırılabilir sağlayıcı, `format=jsonv2`, `limit=10`, `addressdetails=0` ve Türkçe dil tercihi korunur. **Nereye?** araması ad varyantlarını `namedetails=1` ile aynı yanıtta alır; ham yanıt Türkçe dil tercihi ve tam istek URL’siyle v4 sayfa önbelleğine yazılır. Diğer aramalar v2 anahtarlarını kullanır. İkinci istek başarısız olursa ilk sayfa korunur. Mevcut istek hızı, yanıt boyutu, bekleme ve iptal sınırları sürer.

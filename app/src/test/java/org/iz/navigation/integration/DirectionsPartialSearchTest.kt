@@ -14,6 +14,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
+import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.weather.WeatherCoordinate
 import org.iz.navigation.ui.OsmSearchController
 import org.json.JSONArray
@@ -31,6 +32,33 @@ import java.security.MessageDigest
 class DirectionsPartialSearchTest {
     @get:Rule val temporary = TemporaryFolder()
     private val origin = WeatherCoordinate(39.93, 32.85)
+
+    @Test fun weakMultiwordNameUsesOnlyPhotonAfterNominatim() = runTest {
+        val args = mutableListOf<String>()
+        val target = SelectedOsmPlace("Keçiören Hamamı", 39.99, 32.86, OsmRef(OsmType.NODE, 14170085798L))
+        val f = Fixture(temporary.newFolder(), primary("Başka yer"), """{"elements":[]}""") { text, diagnostic ->
+            args += text
+            diagnostic?.complete(false, 1, 1)
+            listOf(target, target)
+        }
+        var diagnostic: DirectionsSearchDiagnostic? = null
+        assertEquals(listOf(target), f.search("Keçiören Hama", null) { diagnostic = it })
+        assertEquals(listOf("Keçiören Hama"), args)
+        assertEquals(1, f.requests.size)
+        assertEquals(listOf(DirectionsSearchService.NOMINATIM_FIRST, DirectionsSearchService.PHOTON),
+            diagnostic?.attempts?.map { it.service })
+    }
+
+    @Test fun privateSearchServicesKeepTheSecondReadOnTheConfiguredEndpoint() = runTest {
+        val f = Fixture(temporary.newFolder(), "[]", """{"elements":[]}""", allowPublicPhoton = { false }) { _, _ ->
+            error("A private configuration must not contact the public Photon service")
+        }
+        var diagnostic: DirectionsSearchDiagnostic? = null
+        f.search("Merkez Meyd", origin) { diagnostic = it }
+        assertEquals(listOf(DirectionsSearchService.NOMINATIM_FIRST, DirectionsSearchService.OVERPASS),
+            diagnostic?.attempts?.map { it.service })
+        assertEquals(2, f.requests.size)
+    }
 
     @Test fun unrelatedHungarianPrimaryUsesOneNearbyRequestForOriginalQuery() = runTest {
         val f = fixture(saved("tobb-primary"))
@@ -572,7 +600,9 @@ class DirectionsPartialSearchTest {
         List(elements.length(), elements::getJSONObject)
     }
 
-    private inner class Fixture(private val folder: File, val primary: String, val secondary: String) {
+    private inner class Fixture(private val folder: File, val primary: String, val secondary: String,
+        allowPublicPhoton: () -> Boolean = { true },
+        photon: (suspend (String, DirectionsSearchProbe.Read?) -> List<SelectedOsmPlace>)? = null) {
         var clock = 1_000_000_000L
         var nominatimEndpoint = "https://fixture.invalid/search"
         var overpassEndpoint = "https://fixture.invalid/overpass"
@@ -623,7 +653,7 @@ class DirectionsPartialSearchTest {
         private val nearby = PartialNameOverpassSearch.withProbe(Mutex(), { overpassEndpoint }, ::read, ::write, overpass::query)
         private val nominatim = NominatimSearch(Mutex(), { nominatimEndpoint }, ::read, ::write,
             { limits[it] ?: 0 }, { key, value -> limits[key] = value; true }, ::execute, { clock }, { clock += it })
-        private val directions = DirectionsPlaceSearch(nominatim, nearby)
+        private val directions = DirectionsPlaceSearch(nominatim, nearby, photon, allowPublicPhoton)
         suspend fun search(query: String, location: WeatherCoordinate? = origin,
                            diagnostic: ((DirectionsSearchDiagnostic) -> Unit)? = null) =
             directions.search(query, diagnostic) { locations++; location }

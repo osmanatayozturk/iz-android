@@ -118,7 +118,7 @@ internal fun OsmSearchDialog(
                                     if (generalSearch != null && results.isNotEmpty()) item { GeneralPlaceSearchHeading() }
                                     items(results) { CommonPlaceResult(it, selectResult) }
                                 }
-                                Text("Arama Nominatim üzerinden yapılır. Sonuçlar © OpenStreetMap katkıcıları.", style = MaterialTheme.typography.bodySmall,
+                                Text(PLACE_SEARCH_ATTRIBUTION, style = MaterialTheme.typography.bodySmall,
                                     color = Muted, modifier = Modifier.testTag("osm-search-attribution"))
                             }
                         }

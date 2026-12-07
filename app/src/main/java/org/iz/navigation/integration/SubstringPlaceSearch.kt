@@ -48,6 +48,7 @@ internal class SubstringPlaceSearch private constructor(
     val name: SubstringNameMatcher,
     val box: DirectionsViewbox?,
     val area: SubstringNameMatcher?,
+    val parentArea: SubstringNameMatcher?,
     val explicitArea: Boolean,
     val standalone: Boolean,
     private val initials: PartialNameMatcher?,
@@ -56,9 +57,14 @@ internal class SubstringPlaceSearch private constructor(
 
     fun matches(name: String) = this.name.matches(name) || initials?.matches(name) == true
 
-    fun matchesAddress(displayName: String?) = !explicitArea ||
-        displayName?.takeIf { it.length <= 2048 }.orEmpty().splitToSequence(',').drop(1).take(16)
-            .any { it.length <= 256 && area?.matchesExactly(it) == true }
+    fun matchesAddress(displayName: String?): Boolean {
+        if (!explicitArea) return true
+        val parts = displayName?.takeIf { it.length <= 2048 }.orEmpty().splitToSequence(',').drop(1)
+            .take(16).filter { it.length <= 256 }.toList()
+        val districtIndex = parts.indexOfFirst { area?.matchesExactly(it) == true }
+        return districtIndex >= 0 && (parentArea == null ||
+            parts.drop(districtIndex + 1).any(parentArea::matchesExactly))
+    }
 
     fun overpassQuery(): String {
         val pattern = initials?.let { "(" + name.overpassPattern + "|" + it.overpassNamePattern() + ")" }
@@ -69,13 +75,27 @@ internal class SubstringPlaceSearch private constructor(
         if (box != null) return prefix + "nwr(" + box.overpassValue + ")" + placeFilter + ";" + output
         // Relate the name to an actual generated area. A unique administrative
         // relation and its bounds are returned ahead of the candidate rows.
-        val areaFilter = nameFilter("^[[:space:]]*" + requireNotNull(area).overpassPattern + "[[:space:]]*$")
-        return prefix + "rel[\"boundary\"=\"administrative\"][\"admin_level\"~\"^([4-9]|10)$\"]" +
+        val areaFilter = exactAreaFilter(requireNotNull(area))
+        if (parentArea != null) {
+            return prefix + "rel" + administrativeFilter +
+                exactAreaFilter(parentArea) + "->.provinces;if(.provinces.count(relations)==1){" +
+                ".provinces map_to_area->.province;rel(pivot.province)->.parentChecked;" +
+                "if(.parentChecked.count(relations)==1){" +
+                "rel(area.province)" + administrativeFilter + areaFilter +
+                "(if:t[\"admin_level\"]>.parentChecked.u(t[\"admin_level\"]))->.regions;if(.regions.count(relations)==1){" +
+                ".regions map_to_area->.scope;rel(pivot.scope)->.checked;" +
+                "if(.checked.count(relations)==1){.parentChecked out tags bb 1;.checked out tags bb 1;" +
+                "nwr(area.scope)(area.province)" + placeFilter + ";" + output + "}}}}"
+        }
+        return prefix + "rel" + administrativeFilter +
             areaFilter + "->.regions;if(.regions.count(relations)==1){" +
             ".regions map_to_area->.scope;rel(pivot.scope)->.checked;" +
             "if(.checked.count(relations)==1){.checked out tags bb 1;" +
             "nwr(area.scope)" + placeFilter + ";" + output + "}}"
     }
+
+    private fun exactAreaFilter(area: SubstringNameMatcher) =
+        nameFilter("^[[:space:]]*" + area.overpassPattern + "[[:space:]]*$")
 
     private fun nameFilter(pattern: String): String {
         val escaped = pattern.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -83,14 +103,20 @@ internal class SubstringPlaceSearch private constructor(
     }
 
     companion object {
+        private const val administrativeFilter = "[\"boundary\"=\"administrative\"][\"admin_level\"~\"^([4-9]|10)$\"]"
+
         fun from(query: String, box: DirectionsViewbox?): SubstringPlaceSearch? {
             val explicitName = query.substringBefore(',').trim()
             val explicit = query.indexOf(',')
             if (explicit >= 0) {
-                val area = areaMatcher(query.substring(explicit + 1)) ?: return null
+                val fields = query.substring(explicit + 1).split(',')
+                if (fields.size > 2) return null
+                val area = areaMatcher(fields.first()) ?: return null
+                val parentArea = fields.getOrNull(1)?.let { areaMatcher(it) ?: return null }
+                if (parentArea?.value == area.value) return null
                 if (explicitName.count(Char::isLetterOrDigit) < 3) return null
                 val terms = explicitName.split(' ')
-                return SubstringPlaceSearch(SubstringNameMatcher(explicitName), null, area, true, false,
+                return SubstringPlaceSearch(SubstringNameMatcher(explicitName), null, area, parentArea, true, false,
                     PartialNameMatcher(explicitName).takeIf { isInitialsSearch(terms) })
             }
             val words = query.split(' ')
@@ -98,7 +124,7 @@ internal class SubstringPlaceSearch private constructor(
             val initialsSearch = isInitialsSearch(words)
             if (initialsSearch && box == null) return null
             val area = if (box == null) areaMatcher(query.substringBeforeLast(' ')) else null
-            return SubstringPlaceSearch(SubstringNameMatcher(query), box, area, false, words.size == 1,
+            return SubstringPlaceSearch(SubstringNameMatcher(query), box, area, null, false, words.size == 1,
                 PartialNameMatcher(query).takeIf { initialsSearch })
         }
 

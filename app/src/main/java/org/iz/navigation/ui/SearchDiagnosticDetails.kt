@@ -21,6 +21,8 @@ import org.iz.navigation.integration.DirectionsSearchDiagnostic
 import org.iz.navigation.integration.DirectionsSearchService
 import org.iz.navigation.navigation.QuickSearchLocationReason
 
+internal const val PLACE_SEARCH_ATTRIBUTION = "Nominatim, Photon ve Overpass yer aramasında kullanılır. Sonuçlar © OpenStreetMap katkıcıları."
+
 @Composable
 internal fun SearchDiagnosticDetails(diagnostic: DirectionsSearchDiagnostic, submission: Long, prefix: String) {
     var expanded by remember(submission) { mutableStateOf(false) }
@@ -94,4 +96,5 @@ private val DirectionsSearchService.label: String
         DirectionsSearchService.NOMINATIM_CONTINUATION -> "Nominatim · Devam sayfası"
         DirectionsSearchService.NOMINATIM_BOUNDED -> "Nominatim · Yerel arama"
         DirectionsSearchService.OVERPASS -> "Overpass · Yerel ad araması"
+        DirectionsSearchService.PHOTON -> "Photon · Yer adı araması"
     }

@@ -6,12 +6,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import org.iz.navigation.data.SelectedOsmPlace
+import org.iz.navigation.BuildConfig
 
 @Composable
 internal fun CommonPlaceQuery(query: String, busy: Boolean, onEdit: (String) -> Unit,
@@ -29,9 +33,13 @@ internal fun CommonPlaceQuery(query: String, busy: Boolean, onEdit: (String) -> 
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun CommonPlaceResult(place: SelectedOsmPlace, onSelect: (SelectedOsmPlace) -> Unit) {
-    OutlinedCard(onClick = { onSelect(place) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+    val ref = place.osmRef
+    val qaTag = if (BuildConfig.DEBUG && ref != null) Modifier.semantics { testTagsAsResourceId = true }
+        .testTag("place-result-${ref.type.name.first()}${ref.id}") else Modifier
+    OutlinedCard(onClick = { onSelect(place) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(qaTag)) {
         Column(Modifier.padding(12.dp)) {
             Text(place.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(place.displayName?.takeIf { it.isNotBlank() && it.trim() != place.name.trim() } ?: "Adres bilgisi yok",

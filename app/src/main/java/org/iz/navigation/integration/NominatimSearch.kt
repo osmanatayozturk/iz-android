@@ -73,10 +73,11 @@ internal class NominatimSearch(
         viewbox: DirectionsViewbox?,
         probe: DirectionsSearchProbe? = null,
         substring: SubstringPlaceSearch? = null,
+        searchPhoton: (suspend () -> List<SelectedOsmPlace>)? = null,
         searchSubstring: suspend () -> List<SelectedOsmPlace> = { emptyList() },
         nearby: suspend () -> List<SelectedOsmPlace> = { emptyList() },
     ): List<SelectedOsmPlace> = search(query, directions = true, viewbox = viewbox, probe = probe,
-        substring = substring, searchSubstring = searchSubstring, nearby = nearby)
+        substring = substring, searchPhoton = searchPhoton, searchSubstring = searchSubstring, nearby = nearby)
 
     private suspend fun search(
         query: String,
@@ -84,6 +85,7 @@ internal class NominatimSearch(
         viewbox: DirectionsViewbox?,
         probe: DirectionsSearchProbe? = null,
         substring: SubstringPlaceSearch? = null,
+        searchPhoton: (suspend () -> List<SelectedOsmPlace>)? = null,
         searchSubstring: suspend () -> List<SelectedOsmPlace> = { emptyList() },
         nearby: suspend () -> List<SelectedOsmPlace>,
     ): List<SelectedOsmPlace> {
@@ -135,6 +137,8 @@ internal class NominatimSearch(
                             page.rows.filter { row -> row.verifiedIdentity && bounded.contains(row.place) &&
                                 row.anyName(checkActive, substring.name::matches) }
                         }.places
+                    } else if (first.isEmpty() && !substring.standalone && !substring.hasInitials && searchPhoton != null) {
+                        searchPhoton()
                     } else searchSubstring()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
