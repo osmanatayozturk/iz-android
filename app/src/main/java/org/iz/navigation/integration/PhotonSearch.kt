@@ -51,6 +51,7 @@ internal class PhotonSearch(
             cache.remove(key)
             val probe = NearbyProbe()
             try {
+                context[DirectionsRequestBudget]?.reserve()
                 reserveRead(now)
                 val url = PHOTON_ENDPOINT.newBuilder().addQueryParameter("q", search.text)
                     .addQueryParameter("limit", RESULT_LIMIT.toString()).build()

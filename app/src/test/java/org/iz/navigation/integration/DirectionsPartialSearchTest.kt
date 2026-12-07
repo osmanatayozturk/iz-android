@@ -33,6 +33,19 @@ class DirectionsPartialSearchTest {
     @get:Rule val temporary = TemporaryFolder()
     private val origin = WeatherCoordinate(39.93, 32.85)
 
+    @Test fun failedOverpassReadCanUseMirrorOnlyWithARemainingSubmissionRequest() = runTest {
+        val fixture = Fixture(temporary.newFolder(), "[]", overpass(candidate(771, "Merkez Meydanı")))
+        fixture.mirrorEnabled = true
+        fixture.overpassEndpoint = OsmServiceEndpoints().overpass
+        fixture.secondaryStatus = 502
+        assertTrue(fixture.search("Merkez Meyd").isEmpty())
+        assertEquals(listOf("fixture.invalid", "overpass-api.de"), fixture.requests.map { it.url.host })
+        fixture.clock += 61_000
+        fixture.requests.clear()
+        assertEquals(listOf(771L), fixture.search("Merkez Meyd").map { it.osmRef?.id })
+        assertEquals(listOf("overpass-api.de", "overpass.private.coffee"), fixture.requests.map { it.url.host })
+    }
+
     @Test fun weakMultiwordNameUsesOnlyPhotonAfterNominatim() = runTest {
         val args = mutableListOf<String>()
         val target = SelectedOsmPlace("Keçiören Hamamı", 39.99, 32.86, OsmRef(OsmType.NODE, 14170085798L))
@@ -608,6 +621,7 @@ class DirectionsPartialSearchTest {
         var overpassEndpoint = "https://fixture.invalid/overpass"
         var primaryStatus = 200; var secondaryStatus = 200
         var secondaryFailure: IOException? = null
+        var mirrorEnabled = false
         var overpassRows: List<JSONObject>? = null
         var overpassReturnedIds: List<Long> = emptyList()
         var continuation = "[]"
@@ -634,7 +648,8 @@ class DirectionsPartialSearchTest {
             val body = if (secondaryRequest) overpassRows?.let { overpassResponse(request, it) } ?: secondary
                 else if (boundedRequest) bounded
                 else if (request.url.queryParameter("exclude_place_ids") != null) continuation else primary
-            val code = if (secondaryRequest) secondaryStatus else if (boundedRequest) boundedStatus else primaryStatus
+            val code = if (request.url.host == "overpass.private.coffee") 200
+                else if (secondaryRequest) secondaryStatus else if (boundedRequest) boundedStatus else primaryStatus
             return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .header("Retry-After", "60").body(body.toResponseBody()).build().also { afterResponse?.invoke(request) }
         }
@@ -649,8 +664,10 @@ class DirectionsPartialSearchTest {
             overpassReturnedIds = accepted.map { it.getLong("id") }
             return JSONObject().put("elements", JSONArray(accepted)).toString()
         }
-        private val overpass = OverpassRead({ budget }, { budget = it; true }, ::execute, { clock })
-        private val nearby = PartialNameOverpassSearch.withProbe(Mutex(), { overpassEndpoint }, ::read, ::write, overpass::query)
+        private val overpass = OverpassRead({ budget }, { budget = it; true }, ::execute, { clock },
+            mirrorEnabled = { mirrorEnabled })
+        private val nearby = PartialNameOverpassSearch.withProbe(Mutex(), { overpassEndpoint }, ::read, ::write,
+            { query, endpoint, probe -> overpass.query(query, endpoint, probe) })
         private val nominatim = NominatimSearch(Mutex(), { nominatimEndpoint }, ::read, ::write,
             { limits[it] ?: 0 }, { key, value -> limits[key] = value; true }, ::execute, { clock }, { clock += it })
         private val directions = DirectionsPlaceSearch(nominatim, nearby, photon, allowPublicPhoton)

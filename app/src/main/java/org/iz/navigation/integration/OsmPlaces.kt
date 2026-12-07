@@ -8,6 +8,10 @@ import org.iz.navigation.data.SelectedOsmPlace
 import org.iz.navigation.data.Transport
 import org.iz.navigation.osmcatalog.OsmPresetCatalog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import org.iz.navigation.weather.PlannedRoute
@@ -17,6 +21,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Call
+import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,7 +41,8 @@ import java.util.concurrent.TimeUnit
 internal val osmUserAgent: String get() = "Iz/${BuildConfig.VERSION_NAME} (org.iz.navigation)"
 
 /** Called only by an explicit search submission or map tap, never by map movement. */
-class OsmPlaces(context: Context) {
+class OsmPlaces internal constructor(context: Context, private val overpassCalls: Call.Factory) {
+    constructor(context: Context) : this(context, client)
     private val app = context.applicationContext
     private val settings = OsmServiceSettings(app)
     private val preferences = app.getSharedPreferences("osm_read_limits", Context.MODE_PRIVATE)
@@ -47,15 +54,28 @@ class OsmPlaces(context: Context) {
         readBudget = { OsmReadBudget.fromJson(preferences.getString("overpass_budget", null)) },
         writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
         execute = { client.newCall(it).execute() },
+        executeWithin = ::executeOverpass,
+        mirrorEnabled = { BuildConfig.OVERPASS_MIRROR_QA && app.packageName == "org.iz.navigation.qaosmyon20261127" },
+        isCurrent = { settings.read().overpass == it },
     )
 
-    private val outlineRead = OverpassRead(
-        readBudget = { OsmReadBudget.fromJson(preferences.getString("overpass_budget", null)) },
-        writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
-        execute = { request -> client.newCall(request).apply { timeout().timeout(20, TimeUnit.SECONDS) }.execute() },
-    )
     private val outlineReader = MapPlaceOutlineReader(overpassLock, { settings.read().overpass }, ::cachedJson,
-        ::storeCache, { query, endpoint -> outlineRead.query(query, endpoint) }, { editorCatalog })
+        ::storeCache, { query, endpoint -> overpassRead.query(query, endpoint) }, { editorCatalog })
+
+    private suspend fun executeOverpass(request: Request, remainingMillis: Long, read: (Response) -> String): String =
+        coroutineScope {
+            val call = overpassCalls.newCall(request)
+            call.timeout().timeout(remainingMillis, TimeUnit.MILLISECONDS)
+            val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+                ensureActive()
+                call.execute().use(read)
+            } finally {
+                cancellation.cancel()
+            }
+        }
 
     internal suspend fun selectedOutline(ref: OsmRef): MapOutlineReadResult = withContext(Dispatchers.IO) {
         outlineReader.read(ref)
@@ -142,11 +162,11 @@ class OsmPlaces(context: Context) {
         withContext(Dispatchers.IO) {
             require(validCoordinate(latitude, longitude)) { "Geçersiz harita koordinatı." }
             val services = settings.read()
-            recoverNearbyInformationFromCache(latitude, longitude) { lat, lon ->
-                val key = nearbyPlaceCacheKey(OsmPresetCatalog.BUNDLED_SHA256, services.overpass, lat, lon)
-                cachedJson(key, NEARBY_PLACE_CACHE_AGE_MS)?.let { raw ->
-                    runCatching { parseOverpassMapCandidates(raw, editorCatalog, cachedInformationOnly = true) }.getOrNull()
-                }.orEmpty()
+            overpassLock.withLock {
+                recoverNearbyInformationFromCache(latitude, longitude) { lat, lon ->
+                    val key = nearbyPlaceCacheKey(OsmPresetCatalog.BUNDLED_SHA256, services.overpass, lat, lon)
+                    readCachedCandidates(key, informationOnly = true).orEmpty()
+                }
             }.also {
                 if (settings.read() != services) throw kotlinx.coroutines.CancellationException("Harita servisi değişti.")
             }
@@ -160,12 +180,7 @@ class OsmPlaces(context: Context) {
                 val endpoint = settings.read().overpass
                 // A ten metre cache cell prevents repeated taps on the same visible POI from re-querying.
                 val key = nearbyPlaceCacheKey(OsmPresetCatalog.BUNDLED_SHA256, endpoint, latitude, longitude)
-                val cached = cachedJson(key, NEARBY_PLACE_CACHE_AGE_MS)?.let { runCatching {
-                    probe.stage = NearbyStage.CATALOGUE
-                    val catalog = editorCatalog
-                    probe.stage = NearbyStage.PARSER
-                    parseOverpassMapCandidates(it, catalog)
-                }.getOrNull() }
+                val cached = readCachedCandidates(key, informationOnly = false)
                 coroutineContext.ensureActive()
                 if (settings.read().overpass != endpoint) throw kotlinx.coroutines.CancellationException("Harita servisi değişti.")
                 cached?.let { return@withLock it }
@@ -237,6 +252,14 @@ class OsmPlaces(context: Context) {
 
     private suspend fun performOverpass(query: String, endpoint: String = settings.read().overpass,
         probe: NearbyProbe? = null): String = overpassRead.query(query, endpoint, probe)
+    // Called under overpassLock, so the payload and file timestamp belong to the same write.
+    private fun readCachedCandidates(key: String, informationOnly: Boolean): List<MapPlaceCandidate>? {
+        val file = File(cacheDirectory, cacheKey(key))
+        val json = readValidCachedJson(file, System.currentTimeMillis(), NEARBY_PLACE_CACHE_AGE_MS) ?: return null
+        val savedAt = file.lastModified().takeIf { it > 0 } ?: return null
+        return runCatching { parseOverpassMapCandidates(json, editorCatalog, cachedInformationOnly = informationOnly)
+            .map { it.copy(cachedAtMillis = savedAt, requiresConfirmation = true) } }.getOrNull()
+    }
     private fun cachedJson(key: String, maxAge: Long): String? =
         readValidCachedJson(File(cacheDirectory, cacheKey(key)), System.currentTimeMillis(), maxAge)
     private fun cachedSurveyJson(key: String): String? = runCatching {
@@ -262,7 +285,7 @@ class OsmPlaces(context: Context) {
     }
 
     companion object {
-        // Shared by every map and search screen in the process; no automatic retries or endpoint rotation.
+        // Shared by every map and search screen so each physical Overpass read has one reservation.
         private val nominatimLock = Mutex()
         private val publicEndpoints = OsmServiceEndpoints()
         private val photonSearch by lazy { PhotonSearch() }
@@ -273,7 +296,7 @@ class OsmPlaces(context: Context) {
                 val response = chain.proceed(chain.request())
                 // OkHttp can replay 503 + Retry-After: 0 despite retryOnConnectionFailure(false).
                 // A positive internal hint stops that follow-up before it escapes our rate/budget gate.
-                if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L) {
+                if (response.code == 503) {
                     response.newBuilder().header("Retry-After", "1").build()
                 } else response
             }
@@ -289,6 +312,7 @@ internal data class OsmReadBudget(
     val queries: Int = 0,
     val bytes: Long = 0,
     val cooldownUntil: Long = 0,
+    val primaryUntil: Long = 0,
 ) {
     private fun forDay(now: Long): OsmReadBudget = if (now / 86_400_000 > day) copy(day = now / 86_400_000, queries = 0, bytes = 0) else this
     fun currentBytes(now: Long): Long = forDay(now).bytes
@@ -306,11 +330,13 @@ internal data class OsmReadBudget(
         return copy(bytes = bytes - reservedBytes + receivedBytes)
     }
     fun withCooldown(now: Long, retryAfterSeconds: Long): OsmReadBudget = copy(cooldownUntil = maxOf(cooldownUntil, now + retryAfterSeconds.coerceIn(30, 86_400) * 1_000))
-    fun toJson(): String = JSONObject().put("day", day).put("queries", queries).put("bytes", bytes).put("cooldownUntil", cooldownUntil).toString()
+    fun toJson(): String = JSONObject().put("day", day).put("queries", queries).put("bytes", bytes)
+        .put("cooldownUntil", cooldownUntil).put("primaryUntil", primaryUntil).toString()
     companion object {
         fun fromJson(json: String?): OsmReadBudget = runCatching {
             val value = JSONObject(json ?: "{}")
-            OsmReadBudget(value.optLong("day"), value.optInt("queries"), value.optLong("bytes"), value.optLong("cooldownUntil"))
+            OsmReadBudget(value.optLong("day"), value.optInt("queries"), value.optLong("bytes"),
+                value.optLong("cooldownUntil"), value.optLong("primaryUntil"))
         }.getOrDefault(OsmReadBudget())
     }
 }

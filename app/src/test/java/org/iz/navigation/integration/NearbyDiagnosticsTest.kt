@@ -34,6 +34,23 @@ class NearbyDiagnosticsTest {
         }
     }
 
+    @Test fun serverLabelsSurviveWrappedFailuresButDiscardRawEndpointValues() {
+        val probe = NearbyProbe().apply {
+            server = "Overpass"
+            stage = NearbyStage.HTTP
+            httpStatus = 502
+            fail(NearbyCode.ND_HTTP_REJECTED)
+        }
+        val wrapped = NearbyFailureException(probe.failure(IllegalStateException(secret)))
+        val diagnostic = NearbyProbe().failure(wrapped).diagnostic(42)
+        assertEquals("Overpass", diagnostic.server)
+        assertEquals(NearbyStage.HTTP, diagnostic.stage)
+        assertEquals(502, diagnostic.httpStatus)
+        val raw = NearbyProbe().apply { server = "https://overpass-api.de/interpreter?token=private" }
+        assertNull(raw.failure(IllegalStateException(secret)).server)
+        assertNull(wrapped.failure.copy(server = secret).diagnostic(42).server)
+    }
+
     @Test fun localQueryBytesAndCooldownLimitsAreDistinctWithoutExecutingRequest() = runBlocking {
         listOf(OsmReadBudget(queries = 90) to NearbyLimit.QUERY_COUNT,
             OsmReadBudget(bytes = 9_000_000) to NearbyLimit.DAILY_BYTES,

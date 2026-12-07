@@ -19,13 +19,17 @@ internal enum class NearbyCode {
 internal enum class NearbyStage { PREPARATION, LIMITS, NETWORK, HTTP, RESPONSE, PARSER, CATALOGUE, DISCOVERY }
 internal enum class NearbyLimit { QUERY_COUNT, DAILY_BYTES, SERVICE_WAIT, RESPONSE_BYTES, OBJECT_COUNT }
 
+private val nearbyServers = setOf("Overpass", "Private.coffee", "Özel Overpass")
+
+internal fun safeNearbyServerLabel(value: String?): String? = value?.takeIf { it in nearbyServers }
+
 internal data class NearbyFailure(val code: NearbyCode, val stage: NearbyStage,
     val httpStatus: Int? = null, val waitUntilMillis: Long? = null,
-    val limits: List<NearbyLimit> = emptyList())
+    val limits: List<NearbyLimit> = emptyList(), val server: String? = null)
 
 internal data class NearbyDiagnostic(val code: NearbyCode, val stage: NearbyStage, val elapsedMillis: Long,
     val httpStatus: Int? = null, val waitUntilMillis: Long? = null,
-    val limits: List<NearbyLimit> = emptyList()) {
+    val limits: List<NearbyLimit> = emptyList(), val server: String? = null) {
     fun remainingWaitMillis(now: Long): Long {
         val deadline = waitUntilMillis ?: return 0
         if (deadline <= now) return 0
@@ -35,7 +39,7 @@ internal data class NearbyDiagnostic(val code: NearbyCode, val stage: NearbyStag
 }
 
 internal fun NearbyFailure.diagnostic(elapsedMillis: Long) = NearbyDiagnostic(code, stage,
-    elapsedMillis.coerceAtLeast(0), httpStatus, waitUntilMillis, limits.toList())
+    elapsedMillis.coerceAtLeast(0), httpStatus, waitUntilMillis, limits.toList(), safeNearbyServerLabel(server))
 
 /** Sanitized carrier used only at the nearby boundary; the original exception is not its cause. */
 internal class NearbyFailureException(val failure: NearbyFailure) : IOException(failure.code.name)
@@ -46,11 +50,13 @@ internal class NearbyProbe {
     var stage = NearbyStage.NETWORK
     var httpStatus: Int? = null
     var responseLimit = NearbyLimit.RESPONSE_BYTES
+    var server: String? = null
+        set(value) { field = safeNearbyServerLabel(value) }
     private var recorded: NearbyFailure? = null
 
     fun fail(code: NearbyCode, stage: NearbyStage = this.stage, waitUntilMillis: Long? = null,
         limits: List<NearbyLimit> = emptyList()) {
-        recorded = NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 }, waitUntilMillis, limits.toList())
+        recorded = NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 }, waitUntilMillis, limits.toList(), server)
     }
 
     fun failure(error: Exception): NearbyFailure {
@@ -60,9 +66,10 @@ internal class NearbyProbe {
             is NearbyResponseException -> error.failure
             else -> recorded
         }
-        if (known != null) return known.copy(httpStatus = known.httpStatus ?: httpStatus?.takeIf { it in 100..599 })
+        if (known != null) return known.copy(httpStatus = known.httpStatus ?: httpStatus?.takeIf { it in 100..599 },
+            server = safeNearbyServerLabel(known.server) ?: server)
         if (stage == NearbyStage.LIMITS) return NearbyFailure(NearbyCode.ND_LOCAL_STATE, stage,
-            httpStatus?.takeIf { it in 100..599 })
+            httpStatus?.takeIf { it in 100..599 }, server = server)
         var cause: Throwable? = error
         repeat(8) {
             val code = when (cause) {
@@ -73,7 +80,7 @@ internal class NearbyProbe {
                 is SecurityException -> NearbyCode.ND_ACCESS_DENIED
                 else -> null
             }
-            if (code != null) return NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 })
+            if (code != null) return NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 }, server = server)
             cause = cause?.cause
         }
         val code = when (stage) {
@@ -82,6 +89,6 @@ internal class NearbyProbe {
             NearbyStage.NETWORK, NearbyStage.RESPONSE -> if (error is IOException) NearbyCode.ND_CONNECTION else NearbyCode.ND_UNKNOWN
             else -> NearbyCode.ND_UNKNOWN
         }
-        return NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 })
+        return NearbyFailure(code, stage, httpStatus?.takeIf { it in 100..599 }, server = server)
     }
 }

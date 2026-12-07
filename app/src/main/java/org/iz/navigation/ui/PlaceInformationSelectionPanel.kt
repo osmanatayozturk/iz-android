@@ -26,6 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.iz.navigation.data.OsmType
 import org.iz.navigation.data.SelectedOsmPlace
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import java.util.Locale
 
@@ -34,7 +37,8 @@ internal fun PlaceInformationDiscoveryContent(owner: PlaceInformationDiscoveryOw
     onPanelHeight: (Int) -> Unit = {}, compactLayout: Boolean = false) {
     val state = owner.state
     PlaceInformationSelectionPanel(state, { owner.choose(it, state.generation) }, { owner.openInformation(state.generation, state.selectedRef) },
-        { owner.close() }, owner::retry, owner::showAll, modifier, onPanelHeight, owner::retryOutline, compactLayout,
+        { owner.close() }, { if (owner.state.generation == state.generation) owner.retry() },
+        owner::showAll, modifier, onPanelHeight, owner::retryOutline, compactLayout,
         onSearchNominatim = { owner.searchNominatim(state.generation) })
 }
 
@@ -87,6 +91,10 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                     state.message?.let { message -> item { Text(message, Modifier.padding(12.dp)
                         .testTag("place-info-discovery-status").semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodySmall) } }
+                    if (state.retryable) item { TextButton(onRetry, enabled = !state.busy,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("place-info-discovery-retry")) {
+                        Text("Aynı noktada yeniden dene")
+                    } }
                     if (state.canSearchNominatim) item("nominatim-search") {
                         Column(Modifier.padding(horizontal = 12.dp)) {
                             Text("Dokununca seçtiğin harita noktasının yuvarlanmış koordinatları Nominatim'e gönderilir.",
@@ -124,13 +132,17 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
                                         Text("OSM ${ref.type.name.lowercase(Locale.ROOT)} ${ref.id}",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
+                                    candidate.cachedAtMillis?.takeIf { it > 0 }?.let { timestamp ->
+                                        val cachedAt = remember(timestamp) {
+                                            nearbyCacheTime.format(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
+                                        }
+                                        Text("Önbelleğe alınma · $cachedAt", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
                         }
                     }
                     if (state.hitRefs.isNotEmpty()) item { TextButton(onShowAll, Modifier.heightIn(min = 48.dp)) { Text("Tüm adayları göster") } }
-                    if (state.retryable) item { TextButton(onRetry, Modifier.heightIn(min = 48.dp)
-                        .testTag("place-info-discovery-retry")) { Text("Aynı noktada yeniden dene") } }
                     state.diagnostic?.let { diagnostic -> item("nearby-diagnostics") {
                         NearbyDiagnosticDetails(diagnostic, diagnosticExpanded) { diagnosticExpanded = !diagnosticExpanded }
                     } }
@@ -140,3 +152,5 @@ internal fun PlaceInformationSelectionPanel(state: PlaceInformationDiscoveryStat
         }
     }
 }
+
+private val nearbyCacheTime = DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm", Locale.forLanguageTag("tr-TR"))

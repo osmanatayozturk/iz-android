@@ -111,7 +111,7 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
                     val cause = NearbyProbe().failure(failure)
                     val diagnostic = cause.diagnostic(nowMillis() - started)
                     state = state.copy(busy = false, retryable = true, diagnostic = diagnostic,
-                        canSearchNominatim = !alternative && informationAt != null && (cause.code in setOf(NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT) || cause.httpStatus in setOf(502, 504)),
+                        canSearchNominatim = !alternative && informationAt != null && cause.allowsNominatimLookup(),
                         message = when (diagnostic.code) {
                             NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT -> "Yakındaki yerler zamanında alınamadı."
                             NearbyCode.ND_HTTP_REJECTED -> if ((diagnostic.httpStatus ?: 0) in 500..599)
@@ -215,4 +215,12 @@ internal class PlaceInformationDiscoveryOwner(private val scope: CoroutineScope,
         job?.cancel(); job = null
         state = PlaceInformationDiscoveryState(generation = generation)
     }
+}
+
+private fun NearbyFailure.allowsNominatimLookup(): Boolean = when {
+    httpStatus == 429 || code in setOf(NearbyCode.ND_LOCAL_LIMIT, NearbyCode.ND_LOCAL_STATE, NearbyCode.ND_SERVICE_WAIT) -> false
+    httpStatus in setOf(502, 504) || code in setOf(NearbyCode.ND_NETWORK_TIMEOUT, NearbyCode.ND_DISCOVERY_TIMEOUT) -> true
+    server == "Private.coffee" && httpStatus == null && stage == NearbyStage.NETWORK ->
+        code in setOf(NearbyCode.ND_CONNECTION, NearbyCode.ND_DNS, NearbyCode.ND_TLS)
+    else -> false
 }

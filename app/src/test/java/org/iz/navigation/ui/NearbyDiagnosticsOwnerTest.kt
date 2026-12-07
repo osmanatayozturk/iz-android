@@ -11,6 +11,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.iz.navigation.integration.NearbyCode
+import org.iz.navigation.integration.NearbyFailure
+import org.iz.navigation.integration.NearbyFailureException
+import org.iz.navigation.integration.NearbyStage
 import org.iz.navigation.integration.MapPlaceCandidate
 import org.iz.navigation.data.OsmRef
 import org.iz.navigation.data.OsmType
@@ -19,6 +22,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NearbyDiagnosticsOwnerTest {
+    @Test fun mirrorTransportFailureMakesNominatimAvailableOnlyOnExplicitTap() = runTest {
+        val cases = listOf(
+            NearbyFailure(NearbyCode.ND_CONNECTION, NearbyStage.NETWORK, server = "Overpass") to false,
+            NearbyFailure(NearbyCode.ND_SERVICE_WAIT, NearbyStage.HTTP, 429, server = "Private.coffee") to false,
+            NearbyFailure(NearbyCode.ND_LOCAL_LIMIT, NearbyStage.LIMITS, server = "Private.coffee") to false,
+            NearbyFailure(NearbyCode.ND_CONNECTION, NearbyStage.NETWORK, server = "Private.coffee") to true,
+            NearbyFailure(NearbyCode.ND_DNS, NearbyStage.NETWORK, server = "Private.coffee") to true,
+            NearbyFailure(NearbyCode.ND_TLS, NearbyStage.NETWORK, server = "Private.coffee") to true,
+        )
+        var attempts = 0
+        var reverseCalls = 0
+        val owner = PlaceInformationDiscoveryOwner(this, nearby = { _, _ ->
+            throw NearbyFailureException(cases[attempts++].first)
+        }, onSelect = {}, identity = { "entry" }, informationAt = { _, _ ->
+            reverseCalls++
+            emptyList()
+        })
+        for ((_, allowed) in cases) {
+            owner.tap(1.0, 2.0, 17.0); runCurrent()
+            assertTrue(owner.state.retryable)
+            assertEquals(allowed, owner.state.canSearchNominatim)
+            assertEquals(0, reverseCalls)
+        }
+        owner.searchNominatim(owner.state.generation); runCurrent()
+        assertEquals(1, reverseCalls)
+    }
+
     @Test fun onlyTheCurrentButtonCanSendOneAlternativeReadAndClosingDiscardsItsReply() = runTest {
         val release = CompletableDeferred<Unit>()
         var calls = 0

@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import org.iz.navigation.integration.NearbyDiagnostic
 import org.iz.navigation.integration.NearbyLimit
 import org.iz.navigation.integration.NearbyStage
+import org.iz.navigation.integration.safeNearbyServerLabel
 
 /** Only the latest safe value object is rendered. Expansion and countdown remain in memory. */
 @Composable
@@ -40,6 +41,7 @@ internal fun NearbyDiagnosticDetails(diagnostic: NearbyDiagnostic, expanded: Boo
             .testTag("nearby-diagnostics-details")) {
             Detail("Hata kodu", diagnostic.code.name)
             Detail("Aşama", diagnostic.stage.label())
+            safeNearbyServerLabel(diagnostic.server)?.let { Detail("Sunucu", it) }
             Detail("Geçen süre", "${seconds(diagnostic.elapsedMillis)} sn")
             diagnostic.httpStatus?.let { Detail("HTTP durumu", it.toString()) }
             diagnostic.waitUntilMillis?.let { Detail("Tekrar için bekleme", "${seconds(diagnostic.remainingWaitMillis(now))} sn") }

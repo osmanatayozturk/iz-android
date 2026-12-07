@@ -35,6 +35,7 @@ android {
     testBuildType = providers.gradleProperty("izTestBuildType").orElse("debug").get()
     defaultConfig {
         buildConfigField("boolean", "HANDLEBAR_IMU_REPORT", "true")
+        buildConfigField("boolean", "OVERPASS_MIRROR_QA", "false")
         applicationId = "org.iz.navigation"
         minSdk = 29
         targetSdk = 36
@@ -49,6 +50,8 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
         getByName("debug") {
+            buildConfigField("boolean", "OVERPASS_MIRROR_QA",
+                (providers.gradleProperty("izOverpassMirrorQa").orNull == "true").toString())
             if (providers.gradleProperty("izHandlebarImuQa").orNull == "true") {
                 applicationIdSuffix = ".qagidonimu20261201"
                 manifestPlaceholders["appAuthRedirectScheme"] = "org.iz.navigation.qagidonimu20261201"

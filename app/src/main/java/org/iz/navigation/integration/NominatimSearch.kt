@@ -317,6 +317,7 @@ internal class NominatimSearch(
         if (cached != null) return selected(cached, fromCache = true)
 
         val request = prepareRequest(url, checkCurrent)
+        context[DirectionsRequestBudget]?.reserve()
         execute(request).use { response ->
             context.ensureActive()
             checkCurrent()

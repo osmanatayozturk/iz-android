@@ -11,6 +11,19 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Shared only by the sequential provider reads of one explicit submission. Cache hits cost nothing. */
+internal class DirectionsRequestBudget : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<DirectionsRequestBudget>
+    var remaining = 2
+        private set
+    fun reserve() {
+        check(remaining > 0) { "Arama istek sınırına ulaşıldı." }
+        remaining--
+    }
+}
 
 /** Shared production seam for the explicit phone submission, including the one-time origin lookup. */
 internal class DirectionsPlaceSearch(
@@ -54,7 +67,7 @@ internal class DirectionsPlaceSearch(
         val substring = SubstringPlaceSearch.from(normalized, box)
         probe?.hasLocation = origin != null
         probe?.hasViewbox = box != null
-        return withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO + DirectionsRequestBudget()) {
             val photonLookup: (suspend () -> List<SelectedOsmPlace>)? = searchPhoton?.takeIf { allowPublicPhoton() }?.let { lookup ->
                 {
                     if (!allowPublicPhoton()) throw CancellationException("Arama servisi değişti.")
