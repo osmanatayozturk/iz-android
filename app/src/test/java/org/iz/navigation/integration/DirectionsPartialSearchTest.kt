@@ -294,13 +294,64 @@ class DirectionsPartialSearchTest {
             "{\"elements\":[{}]}", "{\"elements\":[null]}",
             overpass(candidate(8, "TOBB ET").replace("\"id\":8", "\"id\":8.5")),
             overpass(candidate(8, "TOBB ET").replace("\"lat\":39.93", "\"lat\":\"39.93\"")),
-            "{\"elements\":[{\"type\":\"way\",\"id\":4,\"tags\":{\"name\":\"TOBB\"}}]}")
+            "{\"elements\":[{\"type\":\"way\",\"id\":4,\"center\":null,\"tags\":{\"name\":\"TOBB\"}}]}")
         for (body in errors + listOf("{\"elements\":[]}", overpass(candidate(8, "Unrelated")))) {
             val f = fixture(primary("TOBB ETÜ"), body)
             assertEquals(listOf(1L), f.search("TOBB ET").map { it.osmRef!!.id })
             assertEquals(2, f.requests.size)
             assertEquals(if (body in errors) 0 else 1, f.overpassWrites.size)
         }
+    }
+
+    @Test fun missingWayOrRelationCenterKeepsTheMatchingNode() = runTest {
+        val f = fixture(secondary = overpass(
+            """{"type":"way","id":4,"tags":{"name":"Keçiören Hamamı"}}""",
+            """{"type":"relation","id":5,"tags":{"name":"Keçiören Hamamı"}}""",
+            candidate(14170085798L, "Keçiören Hamamı"),
+        ))
+        val reports = mutableListOf<DirectionsSearchDiagnostic>()
+        assertEquals(listOf(14170085798L), f.search("Keçiören Hama", diagnostic = { reports += it }).map { it.osmRef!!.id })
+        val attempt = reports.single().attempts.last()
+        assertEquals(3, attempt.rawCount)
+        assertEquals(1, attempt.filteredCount)
+        assertEquals(null, attempt.failure)
+    }
+
+    @Test fun secondaryDiagnosticDistinguishesTransportAndPayloadFailures() = runTest {
+        suspend fun diagnose(f: Fixture): NearbyFailure? {
+            val reports = mutableListOf<DirectionsSearchDiagnostic>()
+            assertTrue(f.search("Keçiören Hama", diagnostic = { reports += it }).isEmpty())
+            val report = reports.single()
+            assertEquals(DirectionsSearchResult.INCOMPLETE, report.result)
+            assertEquals(listOf("GET", "POST"), f.requests.map { it.method })
+            return report.attempts.last().failure
+        }
+        val secret = "private.invalid/example 39.23,32.18"
+        val http = fixture(secondary = "x".repeat(512_001)).apply { secondaryStatus = 502 }
+        assertEquals(NearbyFailure(NearbyCode.ND_HTTP_REJECTED, NearbyStage.HTTP, 502), diagnose(http))
+        val timeout = fixture().apply { secondaryFailure = SocketTimeoutException(secret) }
+        assertEquals(NearbyFailure(NearbyCode.ND_NETWORK_TIMEOUT, NearbyStage.NETWORK), diagnose(timeout))
+        val remark = fixture(secondary = """{"remark":"$secret","elements":[]}""")
+        assertEquals(NearbyFailure(NearbyCode.ND_SERVICE_ERROR, NearbyStage.RESPONSE, 200), diagnose(remark))
+        assertEquals(NearbyFailure(NearbyCode.ND_INVALID_RESPONSE, NearbyStage.PARSER, 200), diagnose(fixture(secondary = "{broken")))
+        assertEquals(NearbyFailure(NearbyCode.ND_RESPONSE_LIMIT, NearbyStage.RESPONSE, 200,
+            limits = listOf(NearbyLimit.RESPONSE_BYTES)), diagnose(fixture(secondary = "x".repeat(512_001))))
+        val tooMany = overpass(*Array(51) { candidate(it.toLong() + 1, "Keçiören Hamamı") })
+        assertEquals(NearbyFailure(NearbyCode.ND_OBJECT_LIMIT, NearbyStage.PARSER, 200,
+            limits = listOf(NearbyLimit.OBJECT_COUNT)), diagnose(fixture(secondary = tooMany)))
+    }
+
+    @Test fun cacheFailureIsReportedWithoutDroppingTheLiveCard() = runTest {
+        val f = fixture(secondary = overpass(candidate(14170085798L, "Keçiören Hamamı")))
+        f.afterOverpassCacheRead = { throw IOException("fixture cache failure") }
+        val reports = mutableListOf<DirectionsSearchDiagnostic>()
+        assertEquals(listOf(14170085798L), f.search("Keçiören Hama", diagnostic = { reports += it }).map { it.osmRef!!.id })
+        val report = reports.single()
+        assertEquals(DirectionsSearchResult.RESULTS, report.result)
+        val attempt = report.attempts.last()
+        assertFalse(attempt.fromCache)
+        assertEquals(1, attempt.filteredCount)
+        assertEquals(NearbyFailure(NearbyCode.ND_LOCAL_STATE, NearbyStage.PREPARATION), attempt.failure)
     }
 
     @Test fun diagnosticsDistinguishSuccessfulEmptyFromAnIncompleteSubstringSearch() = runTest {
@@ -569,7 +620,7 @@ class DirectionsPartialSearchTest {
             return JSONObject().put("elements", JSONArray(accepted)).toString()
         }
         private val overpass = OverpassRead({ budget }, { budget = it; true }, ::execute, { clock })
-        private val nearby = PartialNameOverpassSearch(Mutex(), { overpassEndpoint }, ::read, ::write, overpass::query)
+        private val nearby = PartialNameOverpassSearch.withProbe(Mutex(), { overpassEndpoint }, ::read, ::write, overpass::query)
         private val nominatim = NominatimSearch(Mutex(), { nominatimEndpoint }, ::read, ::write,
             { limits[it] ?: 0 }, { key, value -> limits[key] = value; true }, ::execute, { clock }, { clock += it })
         private val directions = DirectionsPlaceSearch(nominatim, nearby)

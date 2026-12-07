@@ -87,10 +87,11 @@ class OsmPlaces(context: Context) {
         },
     )
 
-    private val partialNameSearch = PartialNameOverpassSearch(
+    private val partialNameSearch = PartialNameOverpassSearch.withProbe(
         mutex = overpassLock, endpoint = { settings.read().overpass },
-        readCached = { cachedJson(it, 86_400_000) }, writeCache = ::storeCache,
-        execute = { query, endpoint -> performOverpass(query, endpoint) },
+        readCached = { readCachedJsonFile(File(cacheDirectory, cacheKey(it)), System.currentTimeMillis(), 86_400_000) },
+        writeCache = { key, json -> storeCacheIn(cacheDirectory, key, json) },
+        execute = { query, endpoint, probe -> performOverpass(query, endpoint, probe) },
     )
     private val directionsSearch = DirectionsPlaceSearch(nominatimSearch, partialNameSearch)
     private val surveySearch = OsmSurveySearch(
@@ -347,9 +348,11 @@ internal fun readValidCachedPlaces(
     else parse(file.readText())
 }.getOrNull()
 
-internal fun readValidCachedJson(file: File, now: Long, maxAge: Long): String? = runCatching {
+internal fun readValidCachedJson(file: File, now: Long, maxAge: Long): String? =
+    runCatching { readCachedJsonFile(file, now, maxAge) }.getOrNull()
+
+private fun readCachedJsonFile(file: File, now: Long, maxAge: Long): String? =
     if (!file.isFile || file.length() > 512_000 || now - file.lastModified() !in 0..maxAge) null else file.readText()
-}.getOrNull()
 
 private fun cacheKey(key: String): String = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
 

@@ -11,6 +11,7 @@ internal data class DirectionsSearchAttempt(
     val fromCache: Boolean,
     val rawCount: Int?,
     val filteredCount: Int?,
+    val failure: NearbyFailure? = null,
 )
 
 /** A single submission's counts and decisions. Contains no query, coordinates, endpoint or place identity. */
@@ -38,6 +39,11 @@ internal class DirectionsSearchProbe {
     }
 
     class Read(private val service: DirectionsSearchService) {
+        private var failure: NearbyFailure? = null
+
+        fun fail(reason: NearbyFailure) {
+            failure = reason
+        }
         private var fromCache = false
         private var rawCount: Int? = null
         private var filteredCount: Int? = null
@@ -48,6 +54,6 @@ internal class DirectionsSearchProbe {
             this.filteredCount = filteredCount
         }
 
-        fun snapshot() = DirectionsSearchAttempt(service, fromCache, rawCount, filteredCount)
+        fun snapshot() = DirectionsSearchAttempt(service, fromCache, rawCount, filteredCount, failure)
     }
 }

@@ -127,13 +127,23 @@ internal class PartialNameMatcher(query: String) {
 }
 
 /** Shares the existing Overpass gate and transport. No provider, retry or independent budget. */
-internal class PartialNameOverpassSearch(
+internal class PartialNameOverpassSearch private constructor(
     private val mutex: Mutex,
     private val endpoint: () -> String,
     private val readCached: (String) -> String?,
     private val writeCache: (String, String) -> Unit,
-    private val execute: suspend (query: String, endpoint: String) -> String,
+    private val execute: suspend (query: String, endpoint: String, probe: NearbyProbe) -> String,
 ) {
+    constructor(mutex: Mutex, endpoint: () -> String, readCached: (String) -> String?,
+                writeCache: (String, String) -> Unit, execute: suspend (String, String) -> String) :
+        this(mutex, endpoint, readCached, writeCache, { query, url, _ -> execute(query, url) })
+
+    companion object {
+        fun withProbe(mutex: Mutex, endpoint: () -> String, readCached: (String) -> String?,
+                      writeCache: (String, String) -> Unit, execute: suspend (String, String, NearbyProbe) -> String) =
+            PartialNameOverpassSearch(mutex, endpoint, readCached, writeCache, execute)
+    }
+
     suspend fun search(query: String, box: DirectionsViewbox, diagnostic: DirectionsSearchProbe.Read? = null): List<SelectedOsmPlace> {
         val matcher = PartialNameMatcher(query)
         if (!matcher.canSearchNearby) return emptyList()
@@ -165,16 +175,41 @@ internal class PartialNameOverpassSearch(
         }
         checkCurrent()
         val key = "$cacheVersion:$configured:$keySuffix"
-        val cached = readCached(key)?.let { json -> runCatching { parse(json) }.getOrNull() }
-        checkCurrent()
-        val json = if (cached == null) execute(buildQuery(), configured) else null
-        checkCurrent()
-        val page = cached ?: parse(requireNotNull(json))
-        checkCurrent()
-        if (json != null) writeCache(key, json)
-        checkCurrent()
-        diagnostic?.complete(cached != null, page.rawCount, page.places.size)
-        page.places
+        val probe = NearbyProbe().apply { stage = NearbyStage.PREPARATION }
+        var cacheFailure = false
+        fun <T> accessCache(action: () -> T): T? = try {
+            action()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            cacheFailure = true
+            null
+        }
+        try {
+            val cached = accessCache { readCached(key)?.let(parse) }
+            checkCurrent()
+            val page = cached ?: run {
+                val query = buildQuery()
+                probe.stage = NearbyStage.NETWORK
+                val json = execute(query, configured, probe)
+                checkCurrent()
+                probe.stage = NearbyStage.PARSER
+                val parsed = parse(json)
+                checkCurrent()
+                accessCache { writeCache(key, json) }
+                parsed
+            }
+            checkCurrent()
+            diagnostic?.complete(cached != null, page.rawCount, page.places.size)
+            if (cacheFailure) diagnostic?.fail(NearbyFailure(NearbyCode.ND_LOCAL_STATE, NearbyStage.PREPARATION))
+            page.places
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            checkCurrent()
+            diagnostic?.fail(probe.failure(error))
+            throw error
+        }
     }
 }
 
@@ -189,14 +224,20 @@ private fun parsePartialNamePage(
     box: DirectionsViewbox? = null,
     area: SubstringNameMatcher? = null,
 ): PartialNamePage {
-    require(json.toByteArray(Charsets.UTF_8).size <= 512_000)
+    if (json.toByteArray(Charsets.UTF_8).size > 512_000) throw NearbyResponseException(
+        NearbyFailure(NearbyCode.ND_RESPONSE_LIMIT, NearbyStage.RESPONSE, limits = listOf(NearbyLimit.RESPONSE_BYTES)),
+        "Harita yanıtı boyut sınırını aştı.")
     val root = JSONObject(json)
-    require(!root.has("remark") || root.opt("remark") == "") { "Harita sorgusu tamamlanamadı." }
-    require(!root.has("error") && !root.has("errors")) { "Harita sorgusu tamamlanamadı." }
-    val elements = requireNotNull(root.optJSONArray("elements")) { "Harita yanıtı eksik." }
+    if ((root.has("remark") && root.opt("remark") != "") || root.has("error") || root.has("errors")) {
+        throw NearbyResponseException(NearbyFailure(NearbyCode.ND_SERVICE_ERROR, NearbyStage.RESPONSE),
+            "Harita sorgusu tamamlanamadı.")
+    }
+    val elements = root.getJSONArray("elements")
     val scope = if (area != null && elements.length() != 0) readSubstringScope(elements.getJSONObject(0), area) else null
     val first = if (scope != null) 1 else 0
-    require(elements.length() - first <= 50) { "Harita yanıtı aday sınırını aştı." }
+    if (elements.length() - first > 50) throw NearbyResponseException(
+        NearbyFailure(NearbyCode.ND_OBJECT_LIMIT, NearbyStage.PARSER, limits = listOf(NearbyLimit.OBJECT_COUNT)),
+        "Harita yanıtı aday sınırını aştı.")
     val places = (first until elements.length()).mapNotNull { index ->
         val item = elements.getJSONObject(index)
         val type = when (item.getString("type")) {
@@ -205,15 +246,20 @@ private fun parsePartialNamePage(
         }
         val id = readPartialOsmId(item)
         if (scope != null && type == OsmType.RELATION && id == scope.id) return@mapNotNull null
-        val position = if (type == OsmType.NODE) item else item.getJSONObject("center")
-        require(position.opt("lat") is Number && position.opt("lon") is Number)
-        val lat = position.getDouble("lat"); val lon = position.getDouble("lon")
-        require(validCoordinate(lat, lon)) { "Geçersiz harita koordinatı." }
         val tags = item.getJSONObject("tags")
         require(tags.keys().asSequence().all { tags.get(it) is String })
         fun tag(key: String) = (tags.opt(key) as? String)?.takeIf { it.isNotBlank() }
         val names = partialNameTags.flatMap { tag(it)?.split(';').orEmpty() }
         require(names.isNotEmpty()) { "Harita nesnesinin adı eksik." }
+        // Overpass can omit center for a way or relation whose geometry is unavailable.
+        val position = when {
+            type == OsmType.NODE -> item
+            item.has("center") -> item.getJSONObject("center")
+            else -> return@mapNotNull null
+        }
+        require(position.opt("lat") is Number && position.opt("lon") is Number)
+        val lat = position.getDouble("lat"); val lon = position.getDouble("lon")
+        require(validCoordinate(lat, lon)) { "Geçersiz harita koordinatı." }
         if (names.none(matches)) return@mapNotNull null
         val name = tag("name:tr") ?: tag("name") ?: names.first()
         val street = listOfNotNull(tag("addr:street"), tag("addr:housenumber")).joinToString(" ")

@@ -39,6 +39,10 @@ internal fun SearchDiagnosticDetails(diagnostic: DirectionsSearchDiagnostic, sub
             diagnostic.locationReason?.let { Text("Konum kodu ${it.name}", style = style) }
             diagnostic.attempts.forEach { attempt ->
                 Text(attempt.service.label, style = style)
+                attempt.failure?.let { failure ->
+                    Text("Aşama ${failure.stage.name} · ${failure.code.name}", style = style)
+                    failure.httpStatus?.let { Text("HTTP $it", style = style) }
+                }
                 Text(if (attempt.fromCache) "Önbellek isabeti" else "Önbellek isabeti yok", style = style)
                 attempt.rawCount?.let { Text("Ham kayıt $it", style = style) }
                 attempt.filteredCount?.let { Text("Süzülen sonuç $it", style = style) }

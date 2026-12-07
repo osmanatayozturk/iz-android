@@ -56,10 +56,6 @@ internal class OverpassRead(
                     if (!cooldownSaved) probe?.fail(NearbyCode.ND_LOCAL_STATE, NearbyStage.LIMITS)
                     check(cooldownSaved) { "Harita bekleme süresi kaydedilemedi." }
                 }
-                probe?.stage = NearbyStage.RESPONSE
-                probe?.responseLimit = if (maxResponseBytes < 512_000) NearbyLimit.DAILY_BYTES else NearbyLimit.RESPONSE_BYTES
-                val json = readLimitedWithProbe(response, maxResponseBytes, probe) { downloaded += it; context.ensureActive() }
-                if (json.isBlank()) probe?.fail(NearbyCode.ND_MISSING_RESPONSE, NearbyStage.RESPONSE)
                 if (coolingDown) {
                     probe?.fail(NearbyCode.ND_SERVICE_WAIT, NearbyStage.HTTP, budget.cooldownUntil,
                         listOf(NearbyLimit.SERVICE_WAIT))
@@ -69,6 +65,10 @@ internal class OverpassRead(
                     probe?.fail(NearbyCode.ND_HTTP_REJECTED, NearbyStage.HTTP)
                     throw OsmServiceException("Harita verisi alınamadı (${response.code}).")
                 }
+                probe?.stage = NearbyStage.RESPONSE
+                probe?.responseLimit = if (maxResponseBytes < 512_000) NearbyLimit.DAILY_BYTES else NearbyLimit.RESPONSE_BYTES
+                val json = readLimitedWithProbe(response, maxResponseBytes, probe) { downloaded += it; context.ensureActive() }
+                if (json.isBlank()) probe?.fail(NearbyCode.ND_MISSING_RESPONSE, NearbyStage.RESPONSE)
                 context.ensureActive()
                 json
             }
