@@ -35,6 +35,9 @@ import java.util.concurrent.TimeUnit
 
 internal val osmUserAgent: String get() = "Iz/${BuildConfig.VERSION_NAME} (org.iz.navigation)"
 
+internal fun dreselEnabledForPackage(packageName: String, qaEnabled: Boolean): Boolean =
+    packageName == "org.iz.navigation" || (qaEnabled && packageName == "org.iz.navigation.qaosmyon20261127")
+
 /** Called only by an explicit search submission or map tap, never by map movement. */
 class OsmPlaces internal constructor(context: Context, private val overpassCalls: Call.Factory) {
     constructor(context: Context) : this(context, client)
@@ -50,7 +53,7 @@ class OsmPlaces internal constructor(context: Context, private val overpassCalls
         writeBudget = { preferences.edit().putString("overpass_budget", it.toJson()).commit() },
         execute = { client.newCall(it).execute() },
         executeWithin = OverpassTransport(overpassCalls)::execute,
-        mirrorEnabled = { BuildConfig.OVERPASS_MIRROR_QA && app.packageName == "org.iz.navigation.qaosmyon20261127" },
+        mirrorEnabled = { dreselEnabledForPackage(app.packageName, BuildConfig.OVERPASS_MIRROR_QA) },
         isCurrent = { settings.read().overpass == it },
     )
 
