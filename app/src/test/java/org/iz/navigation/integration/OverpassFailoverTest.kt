@@ -112,11 +112,13 @@ class OverpassFailoverTest {
         assertNull(failure.httpStatus)
     }
 
-    @Test fun primary502PreservesLongRetryAfterEvenWhenTheMirrorIsDisabled() = runBlocking {
+    @Test fun primary502BoundsSecondsAndDatesAndRetriesAtTheDeadline() = runBlocking {
         val date = ZonedDateTime.ofInstant(Instant.ofEpochMilli(90_001_000L), ZoneOffset.UTC)
             .format(DateTimeFormatter.RFC_1123_DATE_TIME)
-        for ((retryAfter, deadline) in listOf("90000" to 90_001_000L, date to 90_001_000L,
-            "+90000" to 61_000L, "9999999999999999999999999" to Long.MAX_VALUE)) {
+        val validDate = DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(301_000L).atZone(ZoneOffset.UTC))
+        for ((retryAfter, deadline) in listOf("90000" to 86_401_000L, date to 86_401_000L,
+            "300" to 301_000L, validDate to 301_000L, "60" to 61_000L,
+            "+90000" to 61_000L, "9999999999999999999999999" to 86_401_000L)) {
             val f = Fixture(false)
             f.respond = {
                 response(it, 502).newBuilder().header("Retry-After", retryAfter).build()
@@ -124,9 +126,38 @@ class OverpassFailoverTest {
             assertFailsWith<OsmServiceException> { f.reader.query(QUERY, PRIMARY) }
             assertEquals(deadline, f.budget.primaryUntil)
             assertEquals(0L, f.budget.cooldownUntil)
+            f.now = deadline - 1
             assertFailsWith<OsmServiceException> { f.reader.query(QUERY, PRIMARY) }
             assertEquals(listOf(PRIMARY), f.urls)
+            f.now = deadline
+            f.respond = { response(it, 200, EMPTY) }
+            assertEquals(EMPTY, f.reader.query(QUERY, PRIMARY))
+            assertEquals(listOf(PRIMARY, PRIMARY), f.urls)
         }
+    }
+
+    @Test fun reopeningALegacyBudgetKeepsOneFixedRetryDeadline() = runBlocking {
+        val first = Fixture()
+        val original = OsmReadBudget(day = 1, queries = 5, bytes = 700, primaryUntil = Long.MAX_VALUE)
+        first.now = 4 * 86_400_000L
+        first.budget = OsmReadBudget.fromJson(original.toJson())
+        val outsideCoverage = "[out:json];node(42);out;"
+        assertFailsWith<OsmServiceException> { first.reader.query(outsideCoverage, PRIMARY) }
+        val deadline = first.now + 86_400_000L
+        assertEquals(original.copy(primaryUntil = deadline), first.budget)
+        assertEquals(1, first.writes)
+        assertTrue(first.urls.isEmpty())
+
+        val reopened = Fixture()
+        reopened.budget = OsmReadBudget.fromJson(first.budget.toJson())
+        reopened.now = deadline - 1
+        assertFailsWith<OsmServiceException> { reopened.reader.query(outsideCoverage, PRIMARY) }
+        assertEquals(0, reopened.writes)
+        assertTrue(reopened.urls.isEmpty())
+        reopened.now = deadline
+        reopened.respond = { response(it, 200, EMPTY) }
+        assertEquals(EMPTY, reopened.reader.query(outsideCoverage, PRIMARY))
+        assertEquals(listOf(PRIMARY), reopened.urls)
     }
 
     @Test fun directionsAllowanceAccountsPhysicalRequestsRatherThanOverpassInvocations() = runBlocking {

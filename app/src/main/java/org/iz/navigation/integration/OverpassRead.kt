@@ -58,6 +58,12 @@ internal class OverpassRead(
                 checkCurrent()
                 val started = now()
                 var budget = readBudget()
+                // Persist the repair even when a limit below prevents any network reservation.
+                val latestPrimaryRetry = saturatedAdd(started, MAX_PRIMARY_WAIT_MILLIS)
+                if (budget.primaryUntil > latestPrimaryRetry) {
+                    budget = budget.copy(primaryUntil = latestPrimaryRetry)
+                    saveBudget(budget, observed)
+                }
                 checkLimits(budget, started, attempts > 0 && (allowance?.remaining ?: 1) > 0, observed)
                 val primaryCooling = primary && started < budget.primaryUntil
                 if (primaryCooling && !allowMirror) {
@@ -189,12 +195,12 @@ internal class OverpassRead(
         val header = value?.trim()?.takeIf(String::isNotEmpty) ?: return minimum
         val deadline = if (header.all { it in '0'..'9' }) {
             val seconds = header.trimStart('0').ifEmpty { "0" }.toLongOrNull() ?: Long.MAX_VALUE
-            if (seconds > Long.MAX_VALUE / 1_000L) Long.MAX_VALUE else saturatedAdd(now, seconds * 1_000L)
+            saturatedAdd(now, seconds.coerceAtMost(MAX_PRIMARY_WAIT_MILLIS / 1_000L) * 1_000L)
         } else {
             runCatching { ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
                 .getOrNull() ?: return minimum
         }
-        return maxOf(minimum, deadline)
+        return deadline.coerceIn(minimum, saturatedAdd(now, MAX_PRIMARY_WAIT_MILLIS))
     }
 
     private fun saturatedAdd(now: Long, delay: Long): Long =
@@ -208,5 +214,6 @@ internal class OverpassRead(
         const val TOTAL_MILLIS = 20_000L
         const val HEADER_MILLIS = 7_000L
         const val PRIMARY_WAIT_MILLIS = 60_000L
+        const val MAX_PRIMARY_WAIT_MILLIS = 86_400_000L
     }
 }
